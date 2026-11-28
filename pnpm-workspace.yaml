@@ -1,0 +1,3 @@
+packages:
+  - "apps/*"
+# https://github.com/firmanps/chatly.git
