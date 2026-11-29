@@ -1,8 +1,9 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
-import { LoggerModule } from './modules/infrastructure/logger/logger.module';
-import { PrismaModule } from './modules/infrastructure/prisma/prisma.module';
-import { RedisModule } from './modules/infrastructure/redis/redis.module';
+import { LoggerModule } from './infrastructure/logger/logger.module';
+import { PrismaModule } from './infrastructure/prisma/prisma.module';
+import { RedisModule } from './infrastructure/redis/redis.module';
+import { AuthModule } from './modules/auth/auth.module';
 
 @Module({
   imports: [
@@ -12,6 +13,7 @@ import { RedisModule } from './modules/infrastructure/redis/redis.module';
     LoggerModule,
     PrismaModule,
     RedisModule,
+    AuthModule,
   ],
   controllers: [],
   providers: [],
