@@ -40,9 +40,11 @@ export class HttpExceptionFilter implements ExceptionFilter {
     }
 
     if (status >= 500) {
+      const error = exception instanceof Error ? exception : undefined;
+      const cause = error?.cause instanceof Error ? error.cause : undefined;
       this.logger.error(
         `${request.method} ${request.path} - ${status}`,
-        exception instanceof Error ? exception.stack : undefined,
+        cause?.stack ?? error?.stack,
       );
     }
 
