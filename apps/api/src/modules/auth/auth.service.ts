@@ -18,7 +18,7 @@ export class AuthService {
     });
 
     if (existingUser) {
-      throw new ConflictException('Email or Password Invalid');
+      throw new ConflictException('Email already registered');
     }
 
     const passwordHash = await argon2.hash(password, {
@@ -53,7 +53,7 @@ export class AuthService {
         error instanceof Prisma.PrismaClientKnownRequestError &&
         error.code === 'P2002'
       ) {
-        throw new ConflictException('Email or Password Invalid');
+        throw new ConflictException('Email already registered');
       }
 
       throw error;
