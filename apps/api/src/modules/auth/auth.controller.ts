@@ -15,7 +15,7 @@ export class AuthController {
   @Post('register')
   @ApiOperation({ summary: 'Register new user' })
   @ApiCreatedResponse({ description: 'Registration successful' })
-  @ApiConflictResponse({ description: 'Email or Password Invalid' })
+  @ApiConflictResponse({ description: 'Email already registered' })
   @ApiBadRequestResponse({ description: 'Invalid request data' })
   register(@Body() dto: RegisterDto) {
     return this.authService.register(dto);
