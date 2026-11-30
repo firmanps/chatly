@@ -10,7 +10,9 @@ import {
 
 export class RegisterDto {
   @ApiProperty({ example: 'Budi Santoso' })
-  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
   @IsString()
   @IsNotEmpty()
   @MaxLength(100)
@@ -19,7 +21,7 @@ export class RegisterDto {
   @ApiProperty({ example: 'budi@gmail.com' })
   @IsEmail()
   @MaxLength(254)
-  @Transform(({ value }) =>
+  @Transform(({ value }: { value: unknown }) =>
     typeof value === 'string' ? value.trim().toLowerCase() : value,
   )
   email: string;
