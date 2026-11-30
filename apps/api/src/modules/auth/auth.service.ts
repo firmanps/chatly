@@ -1,62 +1,163 @@
-import { ConflictException, Injectable, Logger } from '@nestjs/common';
+import { InjectQueue } from '@nestjs/bullmq';
+import {
+  BadRequestException,
+  ConflictException,
+  GoneException,
+  Injectable,
+  Logger,
+} from '@nestjs/common';
 import * as argon2 from 'argon2';
+import { Queue } from 'bullmq';
+
 import { Prisma } from 'src/generated/prisma/client';
-import { PrismaService } from 'src/infrastructure/prisma/prisma.service';
+import { PrismaService } from '../../infrastructure/prisma/prisma.service';
+import { AUTH_JOBS, AUTH_QUEUE } from './auth.constants';
 import { RegisterDto } from './dto/register.dto';
+import { VerifyEmailDto } from './dto/verify-email.dto';
+import { VerificationJob } from './interfaces/verification-jobs.interface';
+import { OtpService } from './services/otp.service';
+import { PendingRegistrationService } from './services/pending-registration.service';
 
 @Injectable()
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
-  constructor(private readonly prisma: PrismaService) {}
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly pendingRegistrationService: PendingRegistrationService,
+    private readonly otpService: OtpService,
+
+    @InjectQueue(AUTH_QUEUE)
+    private readonly authQueue: Queue<VerificationJob>,
+  ) {}
 
   async register(dto: RegisterDto) {
     const { name, password } = dto;
-    const email = dto.email.trim().toLocaleLowerCase();
+    const email = dto.email.trim().toLowerCase();
 
+    // 1. Periksa apakah email sudah terdaftar
     const existingUser = await this.prisma.user.findUnique({
       where: { email },
+      select: { id: true },
     });
 
     if (existingUser) {
       throw new ConflictException('Email already registered');
     }
 
+    // 2. Hash password
     const passwordHash = await argon2.hash(password, {
       type: argon2.argon2id,
     });
 
-    try {
-      const user = await this.prisma.user.create({
+    // 3. Simpan registrasi sementara ke Redis
+    const registrationId = await this.pendingRegistrationService.create({
+      name,
+      email,
+      password: passwordHash,
+    });
+
+    // 4. Tambahkan job pengiriman OTP
+    await this.authQueue.add(
+      AUTH_JOBS.SEND_VERIFICATION_OTP,
+      {
+        registrationId,
+      },
+      {
+        jobId: registrationId,
+      },
+    );
+
+    this.logger.log('Pending registration created');
+
+    // 5. Response ke frontend
+    return {
+      success: true,
+      message: 'Registration pending email verification',
+      data: {
+        registrationId,
+        email,
+        requiresVerification: true,
+      },
+    };
+  }
+
+  async verifyEmail(dto: VerifyEmailDto) {
+    const { registrationId, otp } = dto;
+
+    // 1. Ambil data registrasi sementara
+    const registration =
+      await this.pendingRegistrationService.findById(registrationId);
+
+    if (!registration) {
+      throw new GoneException('Registration expired. Please register again');
+    }
+
+    // 2. Validasi OTP
+    const isValid = await this.otpService.verify(registrationId, otp);
+
+    if (!isValid) {
+      throw new BadRequestException('Invalid or expired OTP');
+    }
+
+    // 3. Simpan user ke PostgreSQL
+    const select = {
+      id: true,
+      name: true,
+      email: true,
+      avatar: true,
+      emailVerifiedAt: true,
+      createdAt: true,
+    } as const;
+
+    const user = await this.prisma.user
+      .create({
         data: {
-          name,
-          email,
-          password: passwordHash,
+          id: registrationId,
+          name: registration.name,
+          email: registration.email,
+          password: registration.password,
+          emailVerifiedAt: new Date(),
         },
-        select: {
-          id: true,
-          name: true,
-          email: true,
-          avatar: true,
-          emailVerifiedAt: true,
-          createdAt: true,
-        },
+        select,
+      })
+      .catch(async (error: unknown) => {
+        if (
+          error instanceof Prisma.PrismaClientKnownRequestError &&
+          error.code === 'P2002'
+        ) {
+          const existingUser = await this.prisma.user.findUnique({
+            where: { id: registrationId },
+            select,
+          });
+
+          if (
+            existingUser?.email === registration.email &&
+            existingUser.emailVerifiedAt
+          ) {
+            return existingUser;
+          }
+
+          throw new ConflictException('Email already registered');
+        }
+
+        throw error;
       });
 
-      this.logger.log(`User registered: ${user.id}`);
-      return {
-        success: true,
-        message: 'Registration successful',
-        data: user,
-      };
-    } catch (error) {
-      if (
-        error instanceof Prisma.PrismaClientKnownRequestError &&
-        error.code === 'P2002'
-      ) {
-        throw new ConflictException('Email already registered');
-      }
-
-      throw error;
+    // 4. Bersihkan data registrasi di Redis
+    try {
+      await this.pendingRegistrationService.delete(registrationId);
+    } catch {
+      this.logger.warn('Registration cleanup failed; TTL will remove it');
     }
+
+    this.logger.log(`Email verified: ${user.id}`);
+
+    // 5. Response ke client
+    return {
+      success: true,
+      message: 'Email verification successful',
+      data: user,
+    };
   }
 }
