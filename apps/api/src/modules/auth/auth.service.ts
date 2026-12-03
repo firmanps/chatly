@@ -17,6 +17,8 @@ import { VerifyEmailDto } from './dto/verify-email.dto';
 import { VerificationJob } from './interfaces/verification-jobs.interface';
 import { OtpService } from './services/otp.service';
 import { PendingRegistrationService } from './services/pending-registration.service';
+import { ResendOtpDto } from './dto/resend-otp.dto';
+import { ServiceUnavailableException } from '@nestjs/common';
 
 @Injectable()
 export class AuthService {
@@ -57,6 +59,8 @@ export class AuthService {
       password: passwordHash,
     });
 
+    await this.otpService.initializeDelivery(registrationId);
+
     // 4. Tambahkan job pengiriman OTP
     await this.authQueue.add(
       AUTH_JOBS.SEND_VERIFICATION_OTP,
@@ -78,6 +82,40 @@ export class AuthService {
         registrationId,
         email,
         requiresVerification: true,
+      },
+    };
+  }
+
+  async resendOtp(dto: ResendOtpDto) {
+    const { registrationId } = dto;
+
+    const jobId = await this.otpService.prepareResend(registrationId);
+
+    try {
+      await this.authQueue.add(
+        AUTH_JOBS.SEND_VERIFICATION_OTP,
+        {
+          registrationId,
+        },
+        {
+          jobId,
+        },
+      );
+    } catch {
+      this.logger.error('Failed to enqueue OTP resend');
+
+      throw new ServiceUnavailableException(
+        'Unable to queue verification email',
+      );
+    }
+
+    this.logger.log('OTP resend queued successfully');
+
+    return {
+      success: true,
+      message: 'Verification email queued successfully',
+      data: {
+        registrationId,
       },
     };
   }
