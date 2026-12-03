@@ -6,9 +6,12 @@ import {
   ApiGoneResponse,
   ApiOkResponse,
   ApiOperation,
+  ApiServiceUnavailableResponse,
+  ApiTooManyRequestsResponse,
 } from '@nestjs/swagger';
 import { AuthService } from './auth.service';
 import { RegisterDto } from './dto/register.dto';
+import { ResendOtpDto } from './dto/resend-otp.dto';
 import { VerifyEmailDto } from './dto/verify-email.dto';
 
 @Controller('auth')
@@ -27,6 +30,30 @@ export class AuthController {
   })
   register(@Body() dto: RegisterDto) {
     return this.authService.register(dto);
+  }
+
+  @Post('resend-otp')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Resend verification OTP',
+  })
+  @ApiOkResponse({
+    description: 'Verification email queued successfully',
+  })
+  @ApiGoneResponse({
+    description: 'Registration expired',
+  })
+  @ApiConflictResponse({
+    description: 'OTP already verified',
+  })
+  @ApiTooManyRequestsResponse({
+    description: 'Cooldown or resend limit reached',
+  })
+  @ApiServiceUnavailableResponse({
+    description: 'Unable to queue verification email',
+  })
+  resendOtp(@Body() dto: ResendOtpDto) {
+    return this.authService.resendOtp(dto);
   }
 
   @Post('verify-email')
