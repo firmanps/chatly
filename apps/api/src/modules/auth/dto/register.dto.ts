@@ -15,7 +15,7 @@ export class RegisterDto {
   )
   @IsString()
   @IsNotEmpty()
-  @MaxLength(100)
+  @MaxLength(50)
   name: string;
 
   @ApiProperty({ example: 'budi@gmail.com' })

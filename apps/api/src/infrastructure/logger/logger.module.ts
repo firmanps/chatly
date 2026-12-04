@@ -6,6 +6,7 @@ import { LoggerModule as PinoLoggerModule } from 'nestjs-pino';
   imports: [
     PinoLoggerModule.forRoot({
       pinoHttp: {
+        redact: ['req.headers.cookie', 'res.headers["set-cookie"]'],
         transport: {
           target: 'pino-pretty',
         },

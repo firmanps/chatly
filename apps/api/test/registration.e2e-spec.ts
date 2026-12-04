@@ -1,0 +1,629 @@
+import { getQueueToken } from '@nestjs/bullmq';
+import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import { Test } from '@nestjs/testing';
+import * as argon2 from 'argon2';
+import { Queue } from 'bullmq';
+import * as cookieParser from 'cookie-parser';
+import * as assert from 'node:assert/strict';
+import { Server } from 'node:http';
+import { createHash, randomUUID } from 'node:crypto';
+import { after, afterEach, before, describe, it, mock } from 'node:test';
+import * as request from 'supertest';
+import { AppModule } from '../src/app.module';
+import { HttpExceptionFilter } from '../src/common/filters/http-exception.filter';
+import { configureFrontendCors } from '../src/config/cors.config';
+import { PrismaService } from '../src/infrastructure/prisma/prisma.service';
+import { RedisService } from '../src/infrastructure/redis/redis.service';
+import { AUTH_QUEUE } from '../src/modules/auth/auth.constants';
+import { VerificationJob } from '../src/modules/auth/interfaces/verification-jobs.interface';
+import { OtpService } from '../src/modules/auth/services/otp.service';
+import { EmailDeliveryService } from '../src/modules/mail/services/email-delivery.service';
+
+void describe('Registration and local login (e2e)', () => {
+  let app: INestApplication | undefined;
+  let server: Server;
+  let prisma: PrismaService;
+  let redis: ReturnType<RedisService['getClient']>;
+  let queue: Queue<VerificationJob>;
+  let otpService: OtpService;
+  let jwt: JwtService;
+  const deliveries = new Map<string, string>();
+  const accessSecret = 'chatly-test-access-secret-32-bytes-minimum';
+  const refreshSecret = 'chatly-test-refresh-secret-32-bytes-minimum';
+  const frontendOrigin = 'http://localhost:3000';
+
+  before(
+    async () => {
+      if (
+        !process.env.AUTH_E2E_DATABASE_URL ||
+        !process.env.AUTH_E2E_REDIS_URL
+      ) {
+        throw new Error(
+          'Set AUTH_E2E_DATABASE_URL and AUTH_E2E_REDIS_URL to isolated test services',
+        );
+      }
+      Object.assign(process.env, {
+        NODE_ENV: 'test',
+        DATABASE_URL: process.env.AUTH_E2E_DATABASE_URL,
+        REDIS_URL: process.env.AUTH_E2E_REDIS_URL,
+        OTP_SECRET: 'registration-e2e-only',
+        OTP_EXPIRES_IN: '300',
+        OTP_MAX_ATTEMPTS: '5',
+        OTP_RESEND_COOLDOWN: '60',
+        OTP_MAX_RESENDS: '3',
+        REGISTRATION_EXPIRES_IN: '900',
+        JWT_ACCESS_SECRET: accessSecret,
+        JWT_REFRESH_SECRET: refreshSecret,
+        JWT_ACCESS_EXPIRES_IN: '15m',
+        JWT_REFRESH_EXPIRES_IN: '7d',
+        FRONTEND_URL: frontendOrigin,
+      });
+
+      const module = await Test.createTestingModule({ imports: [AppModule] })
+        .overrideProvider(EmailDeliveryService)
+        .useValue({
+          send: (_to: string, _subject: string, html: string, key: string) => {
+            const otp = html.match(/\b\d{6}\b/)?.[0];
+            if (!otp)
+              throw new Error('Verification email did not contain an OTP');
+            deliveries.set(key, otp);
+          },
+        })
+        .compile();
+
+      app = module.createNestApplication({ logger: false });
+      app.useGlobalPipes(new ValidationPipe());
+      app.useGlobalFilters(new HttpExceptionFilter());
+      app.use(cookieParser());
+      configureFrontendCors(app);
+      prisma = app.get(PrismaService);
+      redis = app.get(RedisService).getClient();
+      queue = app.get(getQueueToken(AUTH_QUEUE));
+      otpService = app.get(OtpService);
+      jwt = app.get(JwtService);
+      await app.init();
+      server = app.getHttpServer() as Server;
+    },
+    { timeout: 15000 },
+  );
+
+  afterEach(() => mock.restoreAll());
+  after(async () => app?.close());
+
+  const password = 'ExamplePassword123!';
+  const newEmail = () => `${randomUUID()}@example.com`;
+  const login = (email: string, candidate = password) =>
+    request(server).post('/auth/login').send({ email, password: candidate });
+  const me = (access: string) =>
+    request(server).get('/auth/me').set('Cookie', `accessToken=${access}`);
+  const refresh = (token: string) =>
+    request(server)
+      .post('/auth/refresh')
+      .set('X-CSRF-Protection', '1')
+      .set('Cookie', `refreshToken=${token}`);
+  const logout = (access: string, all = false) =>
+    request(server)
+      .post(all ? '/auth/logout-all' : '/auth/logout')
+      .set('X-CSRF-Protection', '1')
+      .set('Cookie', `accessToken=${access}`);
+  const verify = (registrationId: string, otp: string) =>
+    request(server).post('/auth/verify-email').send({ registrationId, otp });
+  const resend = (registrationId: string) =>
+    request(server).post('/auth/resend-otp').send({ registrationId });
+  const clearCooldown = (id: string) => redis.del(`auth:otp:cooldown:${id}`);
+  const otpKey = (id: string) => `auth:otp:register:${id}`;
+
+  async function deliveredOtp(jobId: string): Promise<string> {
+    const key = `auth/verification/${jobId}`;
+    for (let attempt = 0; attempt < 80; attempt++) {
+      const otp = deliveries.get(key);
+      if (otp) return otp;
+      await new Promise<void>((resolve) => setTimeout(resolve, 25));
+    }
+    throw new Error(
+      `OTP not delivered to the test email provider for ${jobId}`,
+    );
+  }
+
+  async function register(name = 'Nama Pengguna') {
+    const email = newEmail();
+    const response = await request(server)
+      .post('/auth/register')
+      .send({ name, email, password })
+      .expect(201);
+    const { data } = response.body as {
+      data: { registrationId: string; requiresVerification: boolean };
+    };
+    assert.equal(data.requiresVerification, true);
+    return { id: data.registrationId, email };
+  }
+
+  function readCookie(response: request.Response, name: string) {
+    const cookies: unknown = response.headers['set-cookie'];
+    assert.ok(Array.isArray(cookies));
+    const cookie = cookies.find(
+      (header: unknown): header is string =>
+        typeof header === 'string' && header.startsWith(`${name}=`),
+    );
+    assert.ok(cookie, `Expected ${name} cookie`);
+    const [pair, ...attributes] = cookie.split('; ');
+    assert.ok(attributes.includes('HttpOnly'));
+    assert.ok(attributes.includes('SameSite=Lax'));
+    return { value: pair.slice(name.length + 1), attributes };
+  }
+
+  async function newSession(email: string) {
+    const response = await login(email).expect(200);
+    return {
+      access: readCookie(response, 'accessToken').value,
+      refresh: readCookie(response, 'refreshToken').value,
+    };
+  }
+
+  async function verifiedAccount() {
+    const account = await register();
+    await verify(account.id, await deliveredOtp(account.id)).expect(200);
+    return account;
+  }
+
+  void it('validates email and name length, queues OTP, then persists a verified user', async () => {
+    await request(server)
+      .post('/auth/register')
+      .send({ name: 'Valid Name', email: 'invalid-email', password })
+      .expect(400);
+    await request(server)
+      .post('/auth/register')
+      .send({ name: 'a'.repeat(51), email: newEmail(), password })
+      .expect(400);
+
+    const { id, email } = await register('a'.repeat(50));
+    assert.equal(await redis.exists(`auth:register:${id}`), 1);
+    assert.equal(await prisma.user.findUnique({ where: { email } }), null);
+    const otp = await deliveredOtp(id);
+    assert.match((await redis.get(otpKey(id))) ?? '', /"hash":"[a-f0-9]{64}"/);
+    assert.ok((await redis.ttl(otpKey(id))) > 0);
+    const response = await verify(id, otp).expect(200);
+    const { data } = response.body as { data: { id: string; email: string } };
+    assert.equal(data.id, id);
+    assert.equal(data.email, email);
+    assert.equal('password' in data, false);
+    const user = await prisma.user.findUniqueOrThrow({ where: { email } });
+    assert.ok(user?.emailVerifiedAt instanceof Date);
+    assert.equal(await argon2.verify(user.password ?? '', password), true);
+    assert.equal(await redis.exists(`auth:register:${id}`), 0);
+    await request(server)
+      .post('/auth/register')
+      .send({ name: 'Another User', email: email.toUpperCase(), password })
+      .expect(409);
+  });
+
+  void it('limits incorrect attempts and rejects expired codes and registrations', async () => {
+    const { id } = await register();
+    const otp = await deliveredOtp(id);
+    const wrong = otp === '000000' ? '000001' : '000000';
+    for (let attempt = 0; attempt < 5; attempt++) {
+      await verify(id, wrong).expect(400);
+    }
+    assert.match((await redis.get(otpKey(id))) ?? '', /"attempts":5/);
+    await verify(id, otp).expect(400);
+    const { id: expiringId } = await register();
+    const expiringOtp = await deliveredOtp(expiringId);
+    await redis.expire(otpKey(expiringId), 0);
+    await verify(expiringId, expiringOtp).expect(400);
+    await redis.expire(`auth:register:${id}`, 0);
+    await verify(id, otp).expect(410);
+    await resend(id).expect(410);
+  });
+
+  void it('serializes concurrent resends, enforces the limit, and ignores a stale job', async () => {
+    const { id } = await register();
+    let previousOtp = await deliveredOtp(id);
+    await resend(id).expect(429);
+    await clearCooldown(id);
+    const responses = await Promise.all([resend(id), resend(id)]);
+    assert.deepEqual(
+      responses.map((response) => response.status).sort(),
+      [200, 429],
+    );
+    assert.equal(await otpService.createForJob(id, id, Date.now()), null);
+
+    for (let sent = 1; sent <= 3; sent++) {
+      const activeJobId = await redis.get(`auth:otp:active-job:${id}`);
+      if (!activeJobId) throw new Error('Expected active OTP job');
+      assert.notEqual(activeJobId, id);
+      const currentOtp = await deliveredOtp(activeJobId);
+      if (previousOtp !== currentOtp) await verify(id, previousOtp).expect(400);
+      previousOtp = currentOtp;
+      await clearCooldown(id);
+      if (sent < 3) await resend(id).expect(200);
+    }
+    await resend(id).expect(429);
+    await verify(id, previousOtp).expect(200);
+  });
+
+  void it('persists only one account when the same OTP is verified concurrently', async () => {
+    const { id, email } = await register();
+    const otp = await deliveredOtp(id);
+    const responses = await Promise.all([verify(id, otp), verify(id, otp)]);
+    assert.ok(responses.some((response) => response.status === 200));
+    assert.ok(
+      responses.every((response) => [200, 410].includes(response.status)),
+    );
+    assert.equal(await prisma.user.count({ where: { email } }), 1);
+  });
+
+  void it('allows verification to be retried after a temporary database failure', async () => {
+    const { id } = await register('Simulate database rejection');
+    const otp = await deliveredOtp(id);
+    await prisma.$executeRaw`
+      ALTER TABLE users ADD CONSTRAINT auth_e2e_reject_registration
+      CHECK (name <> 'Simulate database rejection') NOT VALID
+    `;
+    try {
+      await verify(id, otp).expect(500);
+    } finally {
+      await prisma.$executeRaw`
+        ALTER TABLE users DROP CONSTRAINT auth_e2e_reject_registration
+      `;
+    }
+    await verify(id, otp).expect(200);
+  });
+
+  void it('returns 503 and cleans up pending registration when the initial enqueue fails', async () => {
+    let failedRegistrationId: string | undefined;
+    mock.method(
+      queue,
+      'add',
+      (_name: string, data: VerificationJob) => {
+        failedRegistrationId = data.registrationId;
+        return Promise.reject(new Error('test queue failure'));
+      },
+      { times: 1 },
+    );
+    const email = newEmail();
+    await request(server)
+      .post('/auth/register')
+      .send({ name: 'Valid Name', email, password })
+      .expect(503);
+    assert.ok(failedRegistrationId);
+    assert.equal(
+      await redis.exists(`auth:register:${failedRegistrationId}`),
+      0,
+    );
+    assert.equal(await prisma.user.findUnique({ where: { email } }), null);
+    await request(server)
+      .post('/auth/register')
+      .send({ name: 'Valid Name', email, password })
+      .expect(201);
+  });
+
+  void it('restores the previous OTP and resend state when enqueue fails', async () => {
+    const { id } = await register();
+    const otp = await deliveredOtp(id);
+    await clearCooldown(id);
+    mock.method(
+      queue,
+      'add',
+      () => Promise.reject(new Error('test queue failure')),
+      { times: 1 },
+    );
+    await resend(id).expect(503);
+    assert.equal(await redis.get(`auth:otp:active-job:${id}`), id);
+    assert.equal(await redis.exists(`auth:otp:resend-count:${id}`), 0);
+    assert.equal(await redis.exists(`auth:otp:cooldown:${id}`), 0);
+    await verify(id, otp).expect(200);
+  });
+
+  void it('keeps the new OTP when the worker already issued it before enqueue reported failure', async () => {
+    const { id } = await register();
+    await deliveredOtp(id);
+    await clearCooldown(id);
+    let replacement: string | null = null;
+    mock.method(
+      queue,
+      'add',
+      async (
+        _name: string,
+        data: VerificationJob,
+        options: { jobId: string },
+      ) => {
+        replacement = await otpService.createForJob(
+          data.registrationId,
+          options.jobId,
+          Date.now(),
+        );
+        throw new Error('test failure after job acceptance');
+      },
+      { times: 1 },
+    );
+    await resend(id).expect(503);
+    assert.ok(replacement);
+    assert.equal(await redis.get(`auth:otp:resend-count:${id}`), '1');
+    await verify(id, replacement).expect(200);
+  });
+
+  void it('sets both login cookies and stores separate sessions with hashed refresh tokens', async () => {
+    const { id, email } = await register();
+    await verify(id, await deliveredOtp(id)).expect(200);
+
+    type Claims = {
+      sub: string;
+      sid: string;
+      type: string;
+      exp: number;
+      iat: number;
+    };
+    const sessionIds = new Set<string>();
+    for (let device = 0; device < 2; device++) {
+      const isProduction = device === 1;
+      process.env.NODE_ENV = isProduction ? 'production' : 'test';
+      const response = await Promise.resolve(
+        login(` ${email.toUpperCase()} `)
+          .set('Origin', frontendOrigin)
+          .expect(200)
+          .expect('Cache-Control', 'no-store')
+          .expect('Access-Control-Allow-Origin', frontendOrigin)
+          .expect('Access-Control-Allow-Credentials', 'true'),
+      ).finally(() => {
+        process.env.NODE_ENV = 'test';
+      });
+      assert.deepEqual(response.body, {
+        success: true,
+        message: 'Login successful',
+        data: { expiresIn: 900 },
+      });
+      const accessCookie = readCookie(response, 'accessToken');
+      const refreshCookie = readCookie(response, 'refreshToken');
+      assert.ok(accessCookie.attributes.includes('Path=/'));
+      assert.ok(refreshCookie.attributes.includes('Path=/auth/refresh'));
+      assert.equal(accessCookie.attributes.includes('Secure'), isProduction);
+      assert.equal(refreshCookie.attributes.includes('Secure'), isProduction);
+      const access = jwt.verify<Claims>(accessCookie.value, {
+        secret: accessSecret,
+        algorithms: ['HS256'],
+      });
+      const refresh = jwt.verify<Claims>(refreshCookie.value, {
+        secret: refreshSecret,
+        algorithms: ['HS256'],
+      });
+      assert.throws(() =>
+        jwt.verify(refreshCookie.value, { secret: accessSecret }),
+      );
+      assert.equal(access.type, 'access');
+      assert.equal(refresh.type, 'refresh');
+      assert.equal(access.sub, id);
+      assert.equal(refresh.sub, id);
+      assert.equal(access.sid, refresh.sid);
+      assert.equal(access.exp - access.iat, 900);
+      assert.equal(refresh.exp - refresh.iat, 7 * 86400);
+      assert.ok(
+        accessCookie.attributes.includes(
+          `Expires=${new Date(access.exp * 1000).toUTCString()}`,
+        ),
+      );
+      assert.ok(
+        refreshCookie.attributes.includes(
+          `Expires=${new Date(refresh.exp * 1000).toUTCString()}`,
+        ),
+      );
+
+      const session = await prisma.sessions.findUniqueOrThrow({
+        where: { id: refresh.sid },
+      });
+      assert.equal(session.userId, id);
+      assert.equal(session.expiresAt.getTime(), refresh.exp * 1000);
+      assert.equal(
+        session.refreshTokenHash,
+        createHash('sha256').update(refreshCookie.value).digest('hex'),
+      );
+      assert.notEqual(session.refreshTokenHash, refreshCookie.value);
+      sessionIds.add(session.id);
+    }
+    assert.equal(sessionIds.size, 2);
+  });
+
+  void it('supports credentialed preflight only for the configured frontend origin', async () => {
+    const preflight = (origin: string) =>
+      request(server)
+        .options('/auth/login')
+        .set('Origin', origin)
+        .set('Access-Control-Request-Method', 'POST')
+        .set('Access-Control-Request-Headers', 'content-type');
+
+    await preflight(frontendOrigin)
+      .expect(204)
+      .expect('Access-Control-Allow-Origin', frontendOrigin)
+      .expect('Access-Control-Allow-Credentials', 'true');
+    const denied = await preflight('https://other.example');
+    assert.equal(denied.headers['access-control-allow-origin'], undefined);
+  });
+
+  void it('rejects invalid, pending, passwordless, and unverified login without creating sessions', async () => {
+    const passwordHash = await argon2.hash(password);
+    const verifiedEmail = newEmail();
+    const passwordlessEmail = newEmail();
+    const unverifiedEmail = newEmail();
+    await prisma.user.createMany({
+      data: [
+        {
+          name: 'Verified',
+          email: verifiedEmail,
+          password: passwordHash,
+          emailVerifiedAt: new Date(),
+        },
+        {
+          name: 'Passwordless',
+          email: passwordlessEmail,
+          emailVerifiedAt: new Date(),
+        },
+        { name: 'Unverified', email: unverifiedEmail, password: passwordHash },
+      ],
+    });
+    const pending = await register();
+    const existingSessions = await prisma.sessions.count();
+
+    await login('invalid-email').expect(400);
+    await login(verifiedEmail, '').expect(400);
+    const denied = await login(verifiedEmail, 'wrong password').expect(401);
+    assert.equal(denied.headers['set-cookie'], undefined);
+    const formLogin = await request(server)
+      .post('/auth/login')
+      .type('form')
+      .send({ email: verifiedEmail, password })
+      .expect(415);
+    assert.equal(formLogin.headers['set-cookie'], undefined);
+    await login(unverifiedEmail, 'wrong password').expect(401);
+    await login(newEmail()).expect(401);
+    await login(passwordlessEmail).expect(401);
+    await login(pending.email).expect(401);
+    await login(unverifiedEmail).expect(403);
+    assert.equal(await prisma.sessions.count(), existingSessions);
+  });
+
+  void it('returns a safe profile only for an active access session', async () => {
+    const { id, email } = await verifiedAccount();
+    const { access, refresh: refreshToken } = await newSession(email);
+    await request(server).get('/auth/me').expect(401);
+    await me(refreshToken).expect(401);
+    const response = await me(access)
+      .expect(200)
+      .expect('Cache-Control', 'no-store');
+    const { data } = response.body as { data: Record<string, unknown> };
+    assert.equal(data.id, id);
+    assert.equal(data.email, email);
+    assert.deepEqual(Object.keys(data).sort(), [
+      'avatar',
+      'createdAt',
+      'email',
+      'emailVerifiedAt',
+      'id',
+      'name',
+    ]);
+
+    const { sid } = jwt.verify<{ sid: string }>(access, {
+      secret: accessSecret,
+    });
+    const expired = jwt.sign(
+      { sub: id, sid, type: 'access', exp: Math.floor(Date.now() / 1000) - 1 },
+      { secret: accessSecret },
+    );
+    await me(expired).expect(401);
+  });
+
+  void it('rotates the refresh token, keeps the original expiry, and revokes on reuse', async () => {
+    const { email } = await verifiedAccount();
+    const original = await newSession(email);
+    const other = await newSession(email);
+    await refresh(original.access).expect(401);
+    await request(server)
+      .post('/auth/refresh')
+      .set('Cookie', `refreshToken=${original.refresh}`)
+      .expect(403);
+
+    const updated = await refresh(original.refresh)
+      .expect(200)
+      .expect('Cache-Control', 'no-store');
+    assert.deepEqual(updated.body, {
+      success: true,
+      message: 'Session refreshed',
+      data: { expiresIn: 900 },
+    });
+    const access = readCookie(updated, 'accessToken').value;
+    const newRefresh = readCookie(updated, 'refreshToken').value;
+    assert.notEqual(access, original.access);
+    const originalClaims = jwt.verify<{ sid: string; exp: number }>(
+      original.refresh,
+      { secret: refreshSecret },
+    );
+    const newClaims = jwt.verify<{ sid: string; exp: number }>(newRefresh, {
+      secret: refreshSecret,
+    });
+    assert.notEqual(newRefresh, original.refresh);
+    assert.equal(newClaims.sid, originalClaims.sid);
+    assert.equal(newClaims.exp, originalClaims.exp);
+    const session = await prisma.sessions.findUniqueOrThrow({
+      where: { id: newClaims.sid },
+    });
+    assert.equal(
+      session.refreshTokenHash,
+      createHash('sha256').update(newRefresh).digest('hex'),
+    );
+    await me(access).expect(200);
+
+    await refresh(original.refresh).expect(401);
+    await refresh(newRefresh).expect(401);
+    await me(access).expect(401);
+    await me(other.access).expect(200);
+  });
+
+  void it('allows at most one rotation for concurrent requests with the same token', async () => {
+    const { email } = await verifiedAccount();
+    const original = await newSession(email);
+    const responses = await Promise.all([
+      refresh(original.refresh),
+      refresh(original.refresh),
+    ]);
+    assert.deepEqual(responses.map(({ status }) => status).sort(), [200, 401]);
+    const success = responses.find(({ status }) => status === 200);
+    assert.ok(success);
+    await me(readCookie(success, 'accessToken').value).expect(401);
+  });
+
+  void it('refreshes through a cookie jar and rejects a session past its database expiry', async () => {
+    const { email } = await verifiedAccount();
+    const agent = request.agent(server);
+    await agent.post('/auth/login').send({ email, password }).expect(200);
+    await agent.get('/auth/me').expect(200);
+
+    const renewed = await agent
+      .post('/auth/refresh')
+      .set('X-CSRF-Protection', '1')
+      .expect(200);
+    const { sid } = jwt.verify<{ sid: string }>(
+      readCookie(renewed, 'refreshToken').value,
+      { secret: refreshSecret },
+    );
+    await prisma.sessions.update({
+      where: { id: sid },
+      data: { expiresAt: new Date(0) },
+    });
+
+    await agent.get('/auth/me').expect(401);
+    await agent.post('/auth/refresh').set('X-CSRF-Protection', '1').expect(401);
+  });
+
+  void it('revokes a single session on logout and only the current user’s sessions on logout-all', async () => {
+    const { id, email } = await verifiedAccount();
+    const first = await newSession(email);
+    const second = await newSession(email);
+    const third = await newSession(email);
+    const outsider = await newSession((await verifiedAccount()).email);
+    await request(server)
+      .post('/auth/logout')
+      .set('Cookie', `accessToken=${first.access}`)
+      .expect(403);
+
+    const result = await logout(first.access).expect(200);
+    for (const [name, path] of [
+      ['accessToken', '/'],
+      ['refreshToken', '/auth/refresh'],
+    ]) {
+      const { value, attributes } = readCookie(result, name);
+      assert.equal(value, '');
+      assert.ok(attributes.includes(`Path=${path}`));
+      assert.ok(attributes.includes('Expires=Thu, 01 Jan 1970 00:00:00 GMT'));
+    }
+    await me(first.access).expect(401);
+    await refresh(first.refresh).expect(401);
+    await me(second.access).expect(200);
+
+    const allResult = await logout(second.access, true).expect(200);
+    assert.equal(readCookie(allResult, 'accessToken').value, '');
+    assert.equal(readCookie(allResult, 'refreshToken').value, '');
+    assert.equal(await prisma.sessions.count({ where: { userId: id } }), 0);
+    await me(third.access).expect(401);
+    await refresh(third.refresh).expect(401);
+    await me(outsider.access).expect(200);
+  });
+});
