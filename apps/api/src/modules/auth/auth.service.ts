@@ -2,36 +2,74 @@ import { InjectQueue } from '@nestjs/bullmq';
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   GoneException,
   Injectable,
   Logger,
+  OnModuleInit,
+  ServiceUnavailableException,
+  UnauthorizedException,
 } from '@nestjs/common';
 import * as argon2 from 'argon2';
 import { Queue } from 'bullmq';
+import { randomBytes } from 'node:crypto';
 
 import { Prisma } from 'src/generated/prisma/client';
 import { PrismaService } from '../../infrastructure/prisma/prisma.service';
 import { AUTH_JOBS, AUTH_QUEUE } from './auth.constants';
+import { LoginDto } from './dto/login.dto';
 import { RegisterDto } from './dto/register.dto';
+import { ResendOtpDto } from './dto/resend-otp.dto';
 import { VerifyEmailDto } from './dto/verify-email.dto';
 import { VerificationJob } from './interfaces/verification-jobs.interface';
 import { OtpService } from './services/otp.service';
 import { PendingRegistrationService } from './services/pending-registration.service';
-import { ResendOtpDto } from './dto/resend-otp.dto';
-import { ServiceUnavailableException } from '@nestjs/common';
+import { SessionService } from './services/session.service';
 
 @Injectable()
-export class AuthService {
+export class AuthService implements OnModuleInit {
   private readonly logger = new Logger(AuthService.name);
+  private dummyPasswordHash: string;
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly pendingRegistrationService: PendingRegistrationService,
     private readonly otpService: OtpService,
+    private readonly sessionService: SessionService,
 
     @InjectQueue(AUTH_QUEUE)
     private readonly authQueue: Queue<VerificationJob>,
   ) {}
+
+  async onModuleInit(): Promise<void> {
+    this.dummyPasswordHash = await argon2.hash(randomBytes(32), {
+      type: argon2.argon2id,
+    });
+  }
+
+  async login(dto: LoginDto) {
+    const user = await this.prisma.user.findUnique({
+      where: { email: dto.email.trim().toLowerCase() },
+      select: { id: true, password: true, emailVerifiedAt: true },
+    });
+
+    const passwordMatches = await argon2.verify(
+      user?.password ?? this.dummyPasswordHash,
+      dto.password,
+    );
+    if (!user?.password || !passwordMatches) {
+      throw new UnauthorizedException('Invalid email or password');
+    }
+    if (!user.emailVerifiedAt) {
+      throw new ForbiddenException('Email is not verified');
+    }
+
+    return {
+      success: true,
+      message: 'Login successful',
+      data: await this.sessionService.create(user.id),
+    };
+  }
 
   async register(dto: RegisterDto) {
     const { name, password } = dto;
@@ -62,15 +100,25 @@ export class AuthService {
     await this.otpService.initializeDelivery(registrationId);
 
     // 4. Tambahkan job pengiriman OTP
-    await this.authQueue.add(
-      AUTH_JOBS.SEND_VERIFICATION_OTP,
-      {
-        registrationId,
-      },
-      {
-        jobId: registrationId,
-      },
-    );
+    try {
+      await this.authQueue.add(
+        AUTH_JOBS.SEND_VERIFICATION_OTP,
+        { registrationId },
+        { jobId: registrationId },
+      );
+    } catch {
+      this.logger.error('Failed to enqueue registration OTP');
+
+      try {
+        await this.pendingRegistrationService.delete(registrationId);
+      } catch {
+        this.logger.warn('Registration cleanup failed; TTL will remove it');
+      }
+
+      throw new ServiceUnavailableException(
+        'Unable to queue verification email',
+      );
+    }
 
     this.logger.log('Pending registration created');
 
@@ -89,7 +137,7 @@ export class AuthService {
   async resendOtp(dto: ResendOtpDto) {
     const { registrationId } = dto;
 
-    const jobId = await this.otpService.prepareResend(registrationId);
+    const resend = await this.otpService.prepareResend(registrationId);
 
     try {
       await this.authQueue.add(
@@ -98,11 +146,19 @@ export class AuthService {
           registrationId,
         },
         {
-          jobId,
+          jobId: resend.jobId,
         },
       );
     } catch {
       this.logger.error('Failed to enqueue OTP resend');
+
+      try {
+        await this.otpService.rollbackResend(registrationId, resend);
+      } catch {
+        this.logger.warn(
+          'OTP resend rollback failed; cooldown and OTP TTL still apply',
+        );
+      }
 
       throw new ServiceUnavailableException(
         'Unable to queue verification email',

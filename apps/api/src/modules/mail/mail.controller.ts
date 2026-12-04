@@ -14,21 +14,21 @@ export class MailController {
     private readonly configService: ConfigService,
   ) {}
 
-  @Post('test')
-  async testEmail() {
-    if (this.configService.get('NODE_ENV') !== 'development') {
-      throw new NotFoundException();
-    }
+  // @Post('test')
+  // async testEmail() {
+  //   if (this.configService.get('NODE_ENV') !== 'development') {
+  //     throw new NotFoundException();
+  //   }
 
-    const to = this.configService.get<string>('MAIL_TEST_TO')?.trim();
-    if (!to) {
-      throw new ServiceUnavailableException('MAIL_TEST_TO is not configured');
-    }
+  //   const to = this.configService.get<string>('MAIL_TEST_TO')?.trim();
+  //   if (!to) {
+  //     throw new ServiceUnavailableException('MAIL_TEST_TO is not configured');
+  //   }
 
-    return this.mailService.sendEmail({
-      to,
-      subject: 'Test Email BullMQ',
-      html: '<h1>Email sent successfully!</h1>',
-    });
-  }
+  //   return this.mailService.sendEmail({
+  //     to,
+  //     subject: 'Test Email BullMQ',
+  //     html: '<h1>Email sent successfully!</h1>',
+  //   });
+  // }
 }

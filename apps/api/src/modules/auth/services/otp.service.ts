@@ -180,7 +180,7 @@ export class OtpService {
       .exec();
   }
 
-  async prepareResend(registrationId: string): Promise<string> {
+  async prepareResend(registrationId: string) {
     const jobId = randomUUID();
 
     const script = `
@@ -208,6 +208,17 @@ export class OtpService {
       return -3
     end
 
+    -- Capture the previous expiration as an absolute time for rollback.
+    local now = redis.call('TIME')
+    local otpExpiresAt = now[1] * 1000 + math.floor(now[2] / 1000)
+      + redis.call('PTTL', KEYS[2])
+    local previous = cjson.encode({
+      jobId = redis.call('GET', KEYS[5]),
+      otp = raw,
+      otpExpiresAt = otpExpiresAt,
+      resendCount = count
+    })
+
     redis.call(
       'SET', KEYS[3], '1',
       'EX', math.min(ttl, tonumber(ARGV[2]))
@@ -225,7 +236,7 @@ export class OtpService {
 
     redis.call('DEL', KEYS[2])
 
-    return 1
+    return previous
   `;
 
     const result = await this.redisService
@@ -262,12 +273,65 @@ export class OtpService {
       case -4:
         throw new ConflictException('OTP already verified');
 
-      case 1:
-        return jobId;
-
       default:
-        throw new Error('Failed to prepare OTP resend');
+        if (typeof result !== 'string') {
+          throw new Error('Failed to prepare OTP resend');
+        }
+        return { jobId, previousState: result };
     }
+  }
+
+  async rollbackResend(
+    registrationId: string,
+    { jobId, previousState }: Awaited<ReturnType<OtpService['prepareResend']>>,
+  ): Promise<void> {
+    const script = `
+    -- Do not overwrite a later resend or a job already issued by the worker.
+    if redis.call('GET', KEYS[5]) ~= ARGV[1]
+      or redis.call('EXISTS', KEYS[6]) == 1 then
+      return
+    end
+
+    local ttl = redis.call('PTTL', KEYS[1])
+    if ttl <= 0 then
+      return
+    end
+
+    local previous = cjson.decode(ARGV[2])
+    redis.call('DEL', KEYS[3])
+    if previous.resendCount > 0 then
+      redis.call('SET', KEYS[4], previous.resendCount, 'PX', ttl)
+    else
+      redis.call('DEL', KEYS[4])
+    end
+
+    if previous.jobId then
+      redis.call('SET', KEYS[5], previous.jobId, 'PX', ttl)
+    else
+      redis.call('DEL', KEYS[5])
+    end
+
+    local now = redis.call('TIME')
+    local otpTtl = previous.otpExpiresAt - now[1] * 1000 - math.floor(now[2] / 1000)
+    if previous.otp and otpTtl > 0 then
+      redis.call('SET', KEYS[2], previous.otp, 'PX', math.min(ttl, otpTtl))
+    end
+  `;
+
+    await this.redisService
+      .getClient()
+      .eval(
+        script,
+        6,
+        `auth:register:${registrationId}`,
+        this.getKey(registrationId),
+        `auth:otp:cooldown:${registrationId}`,
+        `auth:otp:resend-count:${registrationId}`,
+        `auth:otp:active-job:${registrationId}`,
+        `auth:otp:issued:${registrationId}:${jobId}`,
+        jobId,
+        previousState,
+      );
   }
 
   async verify(registrationId: string, otp: string): Promise<boolean> {

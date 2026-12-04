@@ -1,0 +1,69 @@
+4 Desember 2026 — Analisis awal backend Chatly
+
+Pekerjaan yang dilakukan
+- Membaca PRD bagian 1–16 dan memetakan roadmap serta kriteria selesai.
+- Menelusuri struktur workspace pnpm/Turborepo, bootstrap NestJS, modul Auth dan Mail, infrastruktur Prisma/Redis/BullMQ/Pino, schema dan migrasi, Swagger, serta tes E2E yang tersedia.
+- Membandingkan kontrak API, model data, dan alur registrasi dari PRD dengan implementasi. Pemeriksaan terbatas pada source code dan pemeriksaan statis. API, database, Redis, worker, dan pengiriman email tidak dijalankan.
+
+Posisi saat ini
+- Fase 1 — Infrastruktur tersedia di kode: konfigurasi, Prisma/PostgreSQL, Redis (ioredis), BullMQ, Pino, validasi, filter error, dan Swagger. Startup penuh belum diverifikasi dalam analisis ini.
+- Fase 2 / FR-01–04 — Register, pengiriman OTP, verifikasi email, dan resend sudah diimplementasikan. Register menyimpan data sementara di Redis dan memasukkan registrationId ke auth queue. Worker membuat OTP, menyimpan HMAC dengan TTL, dan mengirim melalui Resend. Verifikasi membuat akun di PostgreSQL. Resend mengubah job aktif dan menerapkan cooldown serta batas resend. Nilai TTL dan batas diambil dari konfigurasi. T01–T19 belum terbukti lulus.
+- Fase 3 / FR-05–10 — Login lokal, JWT, pengelolaan sesi, /me, refresh, dan logout masih direncanakan. Model Sessions sudah tersedia. Field User.password berisi hash Argon2id. Field Sessions.refreshToken harus dicocokkan dengan desain hash refresh token saat fitur sesi dikerjakan.
+- Fase 4 / FR-11–12 — Model OAuthAccounts tersedia. Google OAuth dan account linking belum diimplementasikan.
+- Fase 5 / FR-13–15 — Forgot/reset password belum tersedia. Pembatasan sudah ada pada level OTP dan resend. Rate limiting HTTP per IP atau identitas masih perlu implementasi.
+
+Temuan yang perlu ditindaklanjuti
+- RegisterDto menerima nama hingga 100 karakter, sedangkan schema Prisma dan migrasi membatasi 50. Nama 51–100 karakter dapat melewati registrasi sementara dan gagal saat akun disimpan. Selaraskan batas input dengan schema dalam pekerjaan validasi registrasi, kecuali ada keputusan produk untuk memperbesar kolom.
+- Resend menghapus OTP lama dan memperbarui cooldown, kuota, serta job aktif sebelum enqueue. Jika enqueue gagal, API menjawab 503 tetapi perubahan state Redis tetap berlaku. Register juga menyimpan pending state sebelum enqueue. Validasi skenario T19 sebelum memilih perbaikan yang menjaga konsistensi ketika antrean gagal.
+- Log startup yang dilaporkan menunjukkan Redis memakai allkeys-lru. Verifikasi konfigurasi noeviction pada Redis yang melayani BullMQ sebelum pengujian checkpoint.
+- Tes E2E yang tersedia menargetkan GET / dengan respons Hello World, sementara AppModule tidak mendaftarkan controller untuk route tersebut. Tes itu tidak mencakup alur auth.
+- PRD menyebut pnpm start:dev. Script watch aktual di apps/api adalah pnpm dev. Jest dan Supertest sudah tercantum sebagai devDependencies, tetapi skenario registrasi belum tersedia.
+- Konfigurasi Pino belum menetapkan redaksi eksplisit untuk data autentikasi pada log. Catat sebagai pekerjaan hardening sebelum login dan sesi digunakan lebih luas.
+- ESLint dijalankan tanpa autofix. Pemeriksaan menemukan 10 error prettier/prettier mengenai akhir baris CRLF pada src/modules/auth/dto/resend-otp.dto.ts. Pemeriksaan memakai --quiet sehingga warning tidak dilaporkan.
+- Type check dengan tsc --noEmit --incremental false lulus setelah akses baca dependensi lokal diizinkan. Percobaan awal di sandbox gagal meresolusikan beberapa dependensi.
+
+Rencana tahap berikutnya — validasi registrasi dan OTP, menunggu persetujuan
+1. Siapkan PostgreSQL dan Redis uji yang terisolasi, periksa policy Redis, dan gunakan mock penyedia email untuk pengujian otomatis.
+2. Uji register → pengiriman OTP → verifikasi → cek satu akun terverifikasi di PostgreSQL. Cakup batas nama, OTP salah/kedaluwarsa, cooldown, batas resend, serta penolakan OTP lama. Lanjutkan dengan resend/verify paralel, retry job lama, kegagalan PostgreSQL sementara, dan gagal enqueue sesuai T01–T19.
+3. Perbaiki hanya masalah terkait registrasi yang terkonfirmasi. Prioritaskan kesesuaian validasi input dan konsistensi state bila enqueue gagal. Verifikasi dengan type check, ESLint tanpa autofix, dan tes yang relevan.
+4. Catat hasil aktual di progress.txt dan perbarui status PRD berdasarkan pengujian. Ajukan persetujuan terpisah sebelum memulai login lokal. Tahap login dimulai dengan LoginDto dan validasi kredensial di AuthModule. Endpoint login selesai setelah tersedia penerbitan JWT dan penyimpanan sesi yang sesuai PRD.
+
+Perubahan pada tahap analisis
+- Catatan ini ditambahkan. Source code dan status PRD tidak diubah.
+
+4 Desember 2026 — Validasi registrasi dan OTP setelah persetujuan
+- Mempertahankan perubahan pengguna pada RegisterDto yang menyelaraskan batas nama menjadi 50 karakter.
+- Menyalakan PostgreSQL 16 dan Redis Docker sementara di port localhost acak. Migrasi awal berhasil diterapkan pada database uji dan CONFIG GET mengonfirmasi noeviction untuk Redis uji.
+- Mengganti tes GET / bawaan dengan skenario HTTP registrasi. Tes memakai PostgreSQL, Redis, dan worker BullMQ nyata, dengan pengiriman email diganti test double yang menyimpan OTP di memori.
+- Percobaan Jest pertama berhenti saat memuat dependensi NestJS berformat ESM. Konfigurasi tes disesuaikan untuk kebutuhan pemuatan tersebut.
+- Karena Jest 29 masih gagal memuat entrypoint Swagger berbasis ESM, script E2E memakai runner bawaan Node.js 24 dengan Supertest dan ts-node yang sudah tersedia. Jest tetap tersedia untuk unit test. Tes E2E kini meminta dua URL uji khusus dan tidak membaca tujuan DB/Redis aplikasi sebagai fallback.
+- Menjalankan pengujian sebelum perbaikan dan mereproduksi bug: setelah resend menerima 503, key job aktif tetap menunjuk ke job pengganti walaupun enqueue gagal.
+- Register sekarang mengembalikan 503 dan mencoba menghapus pending registration saat enqueue awal gagal. Resend mengembalikan state lama dalam satu operasi Lua jika job gagal dan worker belum menerbitkan OTP pengganti. Rollback tidak memperpanjang masa berlaku OTP asli, tidak menimpa job yang lebih baru, serta tidak mengganti OTP yang telanjur diterbitkan.
+- Menormalisasi akhir baris DTO resend untuk mengatasi error Prettier yang ditemukan sebelumnya.
+- Delapan skenario E2E lulus pada layanan uji terisolasi. Cakupan: validasi nama/email, penyimpanan sementara dan HMAC, verifikasi, duplikasi, OTP salah/kedaluwarsa, cooldown dan kuota, permintaan paralel, job lama, kegagalan tulis PostgreSQL dan kegagalan enqueue. Pengiriman ke inbox melalui Resend dan konfigurasi Redis aplikasi belum diverifikasi.
+- Memperbarui FR-01–04, kontrak HTTP, checkpoint, dan hasil T01–T19 pada PRD sesuai cakupan E2E lokal. Login lokal belum dimulai dan menunggu persetujuan terpisah.
+- Verifikasi akhir: 8/8 E2E lulus, TypeScript lulus (noEmit), dan ESLint lulus dengan nol error dan nol warning. Kedua container uji dihentikan dan dihapus otomatis bersama data uji sementaranya.
+
+4 Desember 2026 — Fase 3, login lokal dan penerbitan sesi
+- Memeriksa FR-05–07 dan membatasi pekerjaan pada POST /auth/login, penerbitan JWT awal, serta pembuatan sesi. Guard, /auth/me, rotasi JWT refresh, dan logout menunggu tahap terpisah.
+- Menambahkan LoginDto, normalisasi email, verifikasi Argon2 dengan dummy hash untuk akun tidak ditemukan/tanpa password, respons 401 generik, dan respons 403 hanya bila password benar tetapi email belum terverifikasi.
+- Menambahkan @nestjs/jwt dan SessionService. Access/refresh ditandatangani dengan secret berbeda dan membawa ID sesi. Sesi disimpan sebelum respons dikirim. Kolom refresh_token menyimpan SHA-256 dari bearer token dan diberi nama refreshTokenHash di Prisma tanpa perubahan kolom atau migrasi baru.
+- Prisma Client dibuat ulang. ESLint mengecualikan direktori hasil generate karena gaya output Prisma berbeda dari Prettier proyek; kode aplikasi dan tes tetap diperiksa.
+- E2E memakai migrasi lama pada PostgreSQL 16, Redis noeviction, BullMQ nyata, dan penyedia email tiruan. Sepuluh tes lulus termasuk 8 regresi registrasi, login dua perangkat, verifikasi tanda tangan dan expiry JWT, hash sesi, serta penolakan kredensial tanpa membuat sesi. Type check dan build API lulus. Container dan data uji sementara sudah dihapus.
+- Memperbarui PRD untuk FR-05 dan bagian penerbitan token/pembuatan sesi dari FR-06–07, kontrak login, konfigurasi JWT, serta T20. File .env lokal tidak disentuh; startup kini membutuhkan JWT_ACCESS_SECRET dan JWT_REFRESH_SECRET yang berbeda. Instalasi tetap melaporkan peringatan peer Swagger/Nest yang sudah ada.
+- Pemeriksaan ulang ESLint lulus dengan nol error dan nol warning setelah output Prisma dikecualikan.
+
+4 Desember 2026 — Cookie untuk login lokal
+- Memindahkan JWT login dari body respons ke cookie host-only `accessToken` dan `refreshToken`. Keduanya `HttpOnly`, `SameSite=Lax`, dan `Secure` di production. Cookie refresh hanya dikirim ke path `/auth/refresh`; expirasi cookie mengikuti expiry JWT. Body tetap menyediakan status login dan `expiresIn`.
+- Mengatur CORS dengan kredensial untuk satu origin `FRONTEND_URL`. Login menerima JSON dan menolak form URL-encoded. Header cookie masuk dan Set-Cookie keluar disamarkan pada log Pino.
+- Memperbarui kontrak login dan petunjuk penggunaan browser pada PRD. Guard, `/auth/me`, refresh, dan logout belum dikerjakan dalam perubahan ini.
+- Verifikasi: 11/11 E2E, TypeScript, build, dan ESLint pada file yang dikerjakan lulus. Tes memeriksa atribut cookie di development/production, expiry JWT, respons tanpa token, CORS, form login, dan penolakan login. Output log E2E diperiksa dan tidak berisi JWT.
+- ESLint seluruh API masih melaporkan tiga import tidak terpakai pada perubahan yang sudah ada di mail.controller.ts. File Mail tidak disentuh. Dua container E2E dan data uji sementara sudah dihapus.
+
+4 Desember 2026 — Penyelesaian Fase 3: profil dan siklus hidup sesi lokal
+- Mengerjakan berurutan: access strategy/guard dan GET /auth/me, POST /auth/refresh, lalu POST /auth/logout dan POST /auth/logout-all. Strategi Passport membaca access cookie, memvalidasi JWT, dan memeriksa sesi aktif serta email terverifikasi di PostgreSQL. Profil memakai daftar field eksplisit.
+- Memusatkan pengaturan cookie auth untuk login, refresh, dan logout. Menambahkan cookie-parser dan dokumentasi skema autentikasi cookie di Swagger. Ketiga POST sesi memakai X-CSRF-Protection: 1 dan CORS yang sudah membatasi origin frontend.
+- Refresh memakai transaksi PostgreSQL Read Committed dan membandingkan hash sebelum menulis. JWT refresh baru selalu unik, kedaluwarsa sesi awal dipertahankan. Reuse dari token yang masih valid secara kriptografis mencabut sesi terkait. Logout menghapus satu atau seluruh sesi milik pengguna, lalu menghapus cookie dengan path yang sama. Tidak ada perubahan schema atau migrasi baru.
+- Menjalankan E2E pada PostgreSQL 16, Redis noeviction, dan BullMQ nyata dengan penyedia email tiruan. 16/16 lulus, termasuk batas akses profil, rotasi hash dan expiry, reuse, refresh paralel, cookie jar, sesi kedaluwarsa, serta isolasi logout antar sesi dan antar akun. Output log diperiksa dan tidak berisi JWT.
+- Memperbarui FR-06–10, kontrak API, hasil T21–T25, dan checkpoint PRD. Google OAuth/OIDC menjadi tahap berikutnya setelah persetujuan.
+- TypeScript, build, Prettier, dan ESLint pada cakupan Fase 3 lulus. ESLint seluruh API masih melaporkan tiga import tidak terpakai yang sudah ada di mail.controller.ts; file tersebut tidak disentuh. Kedua container sementara dihentikan dan data uji dibuang.
