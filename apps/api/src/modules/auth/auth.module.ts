@@ -7,10 +7,13 @@ import { AuthCookies } from './auth-cookies';
 import { AUTH_QUEUE } from './auth.constants';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
+import { GoogleAuthController } from './google-auth.controller';
 import { AuthProcessor } from './processors/auth.processor';
 import { OtpService } from './services/otp.service';
 import { PendingRegistrationService } from './services/pending-registration.service';
 import { SessionService } from './services/session.service';
+import { GoogleAuthService } from './services/google-auth.service';
+import { GoogleOidcService } from './services/google-oidc.service';
 import { AccessTokenStrategy } from './strategies/access-token.strategy';
 
 @Module({
@@ -22,9 +25,11 @@ import { AccessTokenStrategy } from './strategies/access-token.strategy';
       name: AUTH_QUEUE,
     }),
   ],
-  controllers: [AuthController],
+  controllers: [AuthController, GoogleAuthController],
   providers: [
     AuthService,
+    GoogleAuthService,
+    GoogleOidcService,
     OtpService,
     PendingRegistrationService,
     SessionService,

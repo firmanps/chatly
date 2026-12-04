@@ -5,6 +5,7 @@ import { Test } from '@nestjs/testing';
 import * as argon2 from 'argon2';
 import { Queue } from 'bullmq';
 import * as cookieParser from 'cookie-parser';
+import { OAuth2Client } from 'google-auth-library';
 import * as assert from 'node:assert/strict';
 import { Server } from 'node:http';
 import { createHash, randomUUID } from 'node:crypto';
@@ -58,6 +59,9 @@ void describe('Registration and local login (e2e)', () => {
         JWT_ACCESS_EXPIRES_IN: '15m',
         JWT_REFRESH_EXPIRES_IN: '7d',
         FRONTEND_URL: frontendOrigin,
+        GOOGLE_CLIENT_ID: 'chatly-e2e.apps.googleusercontent.com',
+        GOOGLE_CLIENT_SECRET: 'chatly-e2e-only',
+        GOOGLE_CALLBACK_URL: 'http://localhost:4002/auth/google/callback',
       });
 
       const module = await Test.createTestingModule({ imports: [AppModule] })
@@ -625,5 +629,179 @@ void describe('Registration and local login (e2e)', () => {
     await me(third.access).expect(401);
     await refresh(third.refresh).expect(401);
     await me(outsider.access).expect(200);
+  });
+  const googleCallback = (authorization: URL, cookie: string) =>
+    request(server)
+      .get('/auth/google/callback')
+      .set('Cookie', cookie)
+      .query({
+        code: 'e2e-code',
+        state: authorization.searchParams.get('state'),
+      });
+
+  const googleProvider = (
+    authorization: URL,
+    email: string,
+    sub: string,
+    options: { nonce?: string; verified?: boolean } = {},
+  ) => {
+    const exchange = mock.method(
+      OAuth2Client.prototype,
+      'getToken',
+      (input: { code: string; codeVerifier: string }) => {
+        assert.equal(input.code, 'e2e-code');
+        assert.equal(
+          createHash('sha256').update(input.codeVerifier).digest('base64url'),
+          authorization.searchParams.get('code_challenge'),
+        );
+        return Promise.resolve({ tokens: { id_token: 'e2e-id-token' } });
+      },
+    );
+    mock.method(
+      OAuth2Client.prototype,
+      'verifyIdToken',
+      (input: { idToken: string; audience: string }) => {
+        assert.equal(input.idToken, 'e2e-id-token');
+        assert.equal(input.audience, 'chatly-e2e.apps.googleusercontent.com');
+        return Promise.resolve({
+          getPayload: () => ({
+            sub,
+            email,
+            name: 'Google test',
+            email_verified: options.verified ?? true,
+            nonce: options.nonce ?? authorization.searchParams.get('nonce'),
+          }),
+        });
+      },
+    );
+    return exchange;
+  };
+
+  const beginGoogle = async () => {
+    const result = await request(server).get('/auth/google').expect(302);
+    return {
+      authorization: new URL(String(result.headers.location)),
+      cookie: `googleFlow=${readCookie(result, 'googleFlow').value}`,
+    };
+  };
+
+  void it('creates Google-only users, issues app cookies and reuses identity by sub', async () => {
+    const { authorization, cookie } = await beginGoogle();
+    assert.equal(authorization.origin, 'https://accounts.google.com');
+    assert.equal(
+      authorization.searchParams.get('code_challenge_method'),
+      'S256',
+    );
+    assert.equal(
+      authorization.searchParams.get('redirect_uri'),
+      'http://localhost:4002/auth/google/callback',
+    );
+    const email = `${randomUUID()}@gmail.com`;
+    const sub = randomUUID();
+    googleProvider(authorization, email, sub);
+    const first = await googleCallback(authorization, cookie).expect(302);
+    assert.equal(first.headers.location, frontendOrigin);
+    assert.equal(first.headers['referrer-policy'], 'no-referrer');
+    const signedIn = await me(readCookie(first, 'accessToken').value).expect(
+      200,
+    );
+    const user = await prisma.user.findUniqueOrThrow({ where: { email } });
+    assert.equal(user.password, null);
+    assert.ok(user.emailVerifiedAt);
+    assert.equal((signedIn.body as { data: { id: string } }).data.id, user.id);
+    await refresh(readCookie(first, 'refreshToken').value).expect(200);
+    await googleCallback(authorization, cookie).expect(401);
+
+    mock.restoreAll();
+    const second = await beginGoogle();
+    googleProvider(second.authorization, `${randomUUID()}@gmail.com`, sub);
+    const returning = await googleCallback(
+      second.authorization,
+      second.cookie,
+    ).expect(302);
+    const profile = await me(readCookie(returning, 'accessToken').value).expect(
+      200,
+    );
+    assert.equal((profile.body as { data: { id: string } }).data.id, user.id);
+  });
+
+  void it('checks browser state before exchanging the code and rejects an invalid nonce', async () => {
+    const { authorization, cookie } = await beginGoogle();
+    const exchange = googleProvider(
+      authorization,
+      `${randomUUID()}@gmail.com`,
+      randomUUID(),
+      {
+        nonce: 'incorrect-nonce',
+      },
+    );
+    await googleCallback(authorization, '').expect(401);
+    await request(server)
+      .get('/auth/google/callback')
+      .set('Cookie', cookie)
+      .query({ code: 'e2e-code', state: 'incorrect-state' })
+      .expect(401);
+    assert.equal(exchange.mock.callCount(), 0);
+    await googleCallback(authorization, cookie).expect(401);
+    await googleCallback(authorization, cookie).expect(401);
+    assert.equal(exchange.mock.callCount(), 1);
+  });
+
+  void it('requires explicit linking with the local password and the initiating session', async () => {
+    const { email, id } = await verifiedAccount();
+    const { access } = await newSession(email);
+    const sub = randomUUID();
+    const first = await beginGoogle();
+    googleProvider(first.authorization, email, sub);
+    await googleCallback(first.authorization, first.cookie).expect(409);
+    assert.equal(
+      await prisma.oAuthAccounts.count({ where: { userId: id } }),
+      0,
+    );
+    const localCookie = `accessToken=${access}`;
+    const startLink = (candidate: string, csrf: string) =>
+      request(server)
+        .post('/auth/google/link')
+        .set('X-CSRF-Protection', csrf)
+        .set('Cookie', localCookie)
+        .send({ password: candidate });
+    await startLink(password, '0').expect(403);
+    await startLink('wrong-password', '1').expect(401);
+    const abandoned = await startLink(password, '1').expect(201);
+    await googleCallback(
+      new URL(
+        (abandoned.body as { data: { authorizationUrl: string } }).data
+          .authorizationUrl,
+      ),
+      `googleFlow=${readCookie(abandoned, 'googleFlow').value}`,
+    ).expect(401);
+
+    const linking = await startLink(password, '1').expect(201);
+    const authorization = new URL(
+      (linking.body as { data: { authorizationUrl: string } }).data
+        .authorizationUrl,
+    );
+    mock.restoreAll();
+    googleProvider(authorization, email, sub);
+    const result = await googleCallback(
+      authorization,
+      `${localCookie}; googleFlow=${readCookie(linking, 'googleFlow').value}`,
+    ).expect(302);
+    assert.equal(readCookie(result, 'googleFlow').value, '');
+    const linked = await prisma.oAuthAccounts.findFirstOrThrow({
+      where: { userId: id },
+    });
+    assert.equal(linked.providerAccountId, sub);
+    mock.restoreAll();
+    const later = await beginGoogle();
+    googleProvider(later.authorization, email, sub);
+    const signedIn = await googleCallback(
+      later.authorization,
+      later.cookie,
+    ).expect(302);
+    const profile = await me(readCookie(signedIn, 'accessToken').value).expect(
+      200,
+    );
+    assert.equal((profile.body as { data: { id: string } }).data.id, id);
   });
 });

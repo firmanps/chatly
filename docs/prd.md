@@ -8,7 +8,7 @@
 | Terakhir diperbarui | 4 Desember 2026                                                |
 | Tahap project       | Backend development — Authentication                           |
 | Arsitektur          | Modular monolith dalam monorepo                                |
-| Fokus saat ini      | Login dan sesi lokal teruji; Google OAuth menunggu tahap berikutnya |
+| Fokus saat ini      | Login dan sesi lokal teruji; Google OAuth tersedia untuk uji browser |
 | Sumber status       | Analisis repository dan hasil E2E lokal pada bagian 12        |
 
 > Dokumen ini merupakan PRD sekaligus development tracker. Checklist `[x]` mencatat pekerjaan yang sudah dilalui. Bukti pengujian, cakupan, dan keterbatasannya dicatat di bagian 12.
@@ -51,7 +51,7 @@ Registrasi lokal menggunakan Redis sebagai penyimpanan sementara. Akun baru disi
 | Pino / nestjs-pino                  | Structured logging                                              |
 | class-validator / class-transformer | Validasi dan transformasi DTO                                   |
 | Swagger / OpenAPI                   | Dokumentasi dan testing API                                     |
-| Passport.js + Google OAuth/OIDC     | Autentikasi Google (direncanakan)                               |
+| Google Auth Library + OIDC         | Pertukaran authorization code dan validasi Google ID token      |
 | JWT / @nestjs/jwt                   | Penerbitan access dan refresh token untuk login lokal            |
 | Node test runner + Supertest        | E2E registrasi dan sesi; Jest tetap tersedia untuk unit test              |
 | pnpm                                | Package manager monorepo                                        |
@@ -76,7 +76,7 @@ flowchart TD
     W --> M[Email Delivery Service]
     M --> E[Resend API]
     E --> I[Email pengguna]
-    A -. Rencana .-> G[Google OAuth / OIDC]
+    A --> G[Google OAuth / OIDC]
 ```
 
 Keputusan arsitektur:
@@ -147,8 +147,8 @@ erDiagram
 | FR-08 | Profile / me     | Endpoint terproteksi; tidak mengembalikan password/token hash                                                                         | Teruji E2E lokal                       |
 | FR-09 | Logout           | Cabut sesi aktif; refresh token tidak bisa digunakan kembali                                                                          | Teruji E2E lokal                       |
 | FR-10 | Logout all       | Cabut seluruh sesi milik user terautentikasi                                                                                          | Teruji E2E lokal                       |
-| FR-11 | Google OAuth     | Validasi identitas Google, gunakan `sub` sebagai provider ID; buat/cari akun dan keluarkan token aplikasi                             | Belum                                  |
-| FR-12 | Account linking  | Hubungkan Google ke akun lokal melalui pembuktian kepemilikan yang aman; tidak otomatis hanya karena email sama                       | Belum                                  |
+| FR-11 | Google OAuth     | Validasi identitas Google, gunakan `sub` sebagai provider ID; buat/cari akun dan keluarkan token aplikasi                             | Diimplementasikan |
+| FR-12 | Account linking  | Hubungkan Google ke akun lokal dengan sesi aktif, konfirmasi password lokal, dan verifikasi identitas Google                         | Diimplementasikan |
 | FR-13 | Forgot password  | Kirim kode reset dengan batas request; response tidak membocorkan keberadaan akun                                                     | Belum                                  |
 | FR-14 | Reset password   | Validasi kode sekali pakai, hash password baru, cabut sesi sesuai kebijakan                                                           | Belum                                  |
 | FR-15 | Rate limiting    | Batasi request berdasarkan IP dan identitas relevan; HTTP 429 saat melampaui batas                                                    | Belum lengkap                          |
@@ -213,8 +213,9 @@ OTP pada contoh implementasi terakhir memiliki batas waktu sejak job di-enqueue 
 | GET    | `/auth/me`              | Teruji E2E lokal     | 200, 401                |
 | POST   | `/auth/logout`          | Teruji E2E lokal     | 200, 401, 403           |
 | POST   | `/auth/logout-all`      | Teruji E2E lokal     | 200, 401, 403           |
-| GET    | `/auth/google`          | Belum                | Redirect                |
-| GET    | `/auth/google/callback` | Belum                | Redirect / error        |
+| GET    | `/auth/google`          | Diimplementasikan    | 302, 503                |
+| GET    | `/auth/google/callback` | Diimplementasikan    | 302, 401, 403, 409      |
+| POST   | `/auth/google/link`     | Diimplementasikan    | 201, 400, 401, 403, 503 |
 | POST   | `/auth/forgot-password` | Belum                | 200/202, 429            |
 | POST   | `/auth/reset-password`  | Belum                | 200, 400, 429           |
 
@@ -282,6 +283,13 @@ Kedua token membawa `sub`, `sid`, `type`, `iat`, `exp`, dan `jti`. Kolom Postgre
 ```
 
 Field `code` yang stabil untuk kebutuhan frontend (misalnya `EMAIL_NOT_VERIFIED`) masih perlu diteruskan oleh Global Exception Filter jika digunakan. Jangan membocorkan detail internal pada error 5xx.
+
+### 8.7 Google OAuth
+
+- Buka `GET /auth/google` melalui navigasi browser. Callback yang berhasil membuat sesi aplikasi, mengirim dua cookie HttpOnly seperti login lokal, lalu mengarahkan browser ke `FRONTEND_URL`. Jika env tersebut kosong, callback mengarahkan ke `/auth/me`.
+- Callback memvalidasi state yang terikat pada cookie browser dan dikonsumsi sekali dari Redis (TTL 5 menit), PKCE S256, serta signature, audience, issuer, expiry, nonce, dan status verifikasi email dari ID token Google.
+- Identitas Google memakai `sub`. Untuk akun baru, API mengandalkan email Gmail atau Google Workspace yang terverifikasi. Pemilik alamat pihak ketiga dapat memverifikasi email lewat registrasi lokal terlebih dahulu.
+- Jika email sudah terdaftar, callback login mengembalikan `409`. Untuk linking, login dengan akun lokal, panggil `POST /auth/google/link` dengan cookie sesi, header `X-CSRF-Protection: 1`, dan body JSON `{"password":"..."}`. Navigasikan browser yang sama ke `data.authorizationUrl`. Callback memerlukan cookie akses yang sama serta sesi yang masih aktif, dan email Google harus cocok dengan email lokal. Linking mempertahankan sesi yang sedang dipakai.
 
 ## 9. Struktur folder target saat ini
 
@@ -360,10 +368,10 @@ JWT_REFRESH_SECRET=
 JWT_ACCESS_EXPIRES_IN=15m
 JWT_REFRESH_EXPIRES_IN=7d
 
-# Planned: Google OAuth
+# Google OAuth (kosongkan ketiganya untuk menonaktifkan)
 GOOGLE_CLIENT_ID=
 GOOGLE_CLIENT_SECRET=
-GOOGLE_CALLBACK_URL=http://localhost:4000/auth/google/callback
+GOOGLE_CALLBACK_URL=
 ```
 
 Port 4000 adalah contoh; gunakan port backend aktual. Login mewajibkan `JWT_ACCESS_SECRET` dan `JWT_REFRESH_SECRET` saat startup. Buat dua nilai berbeda dengan menjalankan `node -p "require('node:crypto').randomBytes(32).toString('base64url')"` dua kali dan simpan masing-masing di `.env` lokal atau secret store. Durasi default adalah `15m` dan `7d`; format menerima `s`, `m`, `h`, atau `d`. Jangan commit `.env` berisi secret. Verifikasi domain pengirim Resend untuk pengiriman ke penerima umum.
@@ -418,14 +426,15 @@ Port 4000 adalah contoh; gunakan port backend aktual. Login mewajibkan `JWT_ACCE
 
 ### Phase 4 — Google OAuth
 
-- [ ] Google Cloud Console: client ID, secret, redirect URI
-- [ ] Passport Google Strategy / OIDC validation
-- [ ] OAuth state dan proteksi CSRF; nonce/PKCE sesuai flow
-- [ ] Google login dan callback
-- [ ] Cari/buat OAuthAccount berdasarkan provider + sub
-- [ ] Account linking yang aman
-- [ ] Integrasi JWT dan session yang sama dengan login lokal
-- [ ] Testing Google OAuth
+- [x] Siapkan env client ID, secret, dan redirect URI. Untuk API di port 4002, daftarkan `http://localhost:4002/auth/google/callback` sebagai Authorized redirect URI di Google Cloud Console.
+- [x] Validasi OIDC melalui Google Auth Library
+- [x] OAuth state sekali pakai, proteksi CSRF, nonce, dan PKCE
+- [x] Google login dan callback
+- [x] Cari/buat OAuthAccount berdasarkan provider + sub
+- [x] Account linking dengan konfirmasi password lokal
+- [x] Integrasi JWT dan session yang sama dengan login lokal
+- [x] E2E dengan PostgreSQL dan Redis nyata serta respons Google tiruan
+- [ ] Uji browser memakai akun Google dan kredensial Cloud Console
 
 ### Phase 5 — Password recovery and security
 
@@ -443,6 +452,8 @@ Tidak digunakan persentase progress karena bobot pekerjaan berbeda dan status so
 ## 12. Testing checklist
 
 E2E dijalankan pada PostgreSQL 16 dan Redis lokal dengan `noeviction`, worker BullMQ nyata, dan penyedia email tiruan. Dari `apps/api`, arahkan `AUTH_E2E_DATABASE_URL` dan `AUTH_E2E_REDIS_URL` ke layanan uji terisolasi, terapkan migrasi pada database uji, lalu jalankan `pnpm test:e2e` dengan Node.js 24. Gunakan skenario manual untuk memastikan pengiriman Resend ke inbox.
+
+E2E Fase 4 mencakup pembuatan akun Google-only, login ulang berdasarkan `sub`, cookie sesi dan refresh, penolakan state yang salah atau dipakai ulang, nonce yang salah, dan account linking eksplisit. Pertukaran code serta verifikasi signature Google disimulasikan dalam pengujian. Uji browser melalui Google masih terbuka.
 
 | Test | Skenario                                     | Expected                                  | Aktual                  |
 | ---- | -------------------------------------------- | ----------------------------------------- | ----------------------- |
@@ -555,4 +566,4 @@ Fitur dianggap selesai apabila implementasi ada di repository, lint/build berhas
 
 ---
 
-**Checkpoint untuk sesi pengembangan berikutnya:** Fase 4 dimulai setelah persetujuan. Mulai Google OAuth/OIDC dan gunakan infrastruktur JWT serta sesi yang sudah ada.
+**Checkpoint untuk sesi pengembangan berikutnya:** Uji login dan linking di browser melalui Google sebelum melanjutkan ke password recovery.
