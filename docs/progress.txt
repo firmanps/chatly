@@ -67,3 +67,7 @@ Perubahan pada tahap analisis
 - Menjalankan E2E pada PostgreSQL 16, Redis noeviction, dan BullMQ nyata dengan penyedia email tiruan. 16/16 lulus, termasuk batas akses profil, rotasi hash dan expiry, reuse, refresh paralel, cookie jar, sesi kedaluwarsa, serta isolasi logout antar sesi dan antar akun. Output log diperiksa dan tidak berisi JWT.
 - Memperbarui FR-06–10, kontrak API, hasil T21–T25, dan checkpoint PRD. Google OAuth/OIDC menjadi tahap berikutnya setelah persetujuan.
 - TypeScript, build, Prettier, dan ESLint pada cakupan Fase 3 lulus. ESLint seluruh API masih melaporkan tiga import tidak terpakai yang sudah ada di mail.controller.ts; file tersebut tidak disentuh. Kedua container sementara dihentikan dan data uji dibuang.
+
+4 Desember 2026 — Perbaikan lint dan verifikasi build
+- Menghapus tiga import NestJS yang tidak terpakai dari MailController. Endpoint email uji tetap dinonaktifkan sesuai kondisi sebelumnya.
+- ESLint seluruh source dan tes API lulus tanpa error atau warning (`--max-warnings 0`, tanpa autofix). `pnpm build --force` dari root lulus dengan cache dilewati (1/1 task).
