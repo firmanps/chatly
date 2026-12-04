@@ -48,6 +48,15 @@ export class AuthService implements OnModuleInit {
   }
 
   async login(dto: LoginDto) {
+    const userId = await this.verifyLocalCredentials(dto);
+    return {
+      success: true,
+      message: 'Login successful',
+      data: await this.sessionService.create(userId),
+    };
+  }
+
+  async verifyLocalCredentials(dto: LoginDto): Promise<string> {
     const user = await this.prisma.user.findUnique({
       where: { email: dto.email.trim().toLowerCase() },
       select: { id: true, password: true, emailVerifiedAt: true },
@@ -64,11 +73,7 @@ export class AuthService implements OnModuleInit {
       throw new ForbiddenException('Email is not verified');
     }
 
-    return {
-      success: true,
-      message: 'Login successful',
-      data: await this.sessionService.create(user.id),
-    };
+    return user.id;
   }
 
   async register(dto: RegisterDto) {
