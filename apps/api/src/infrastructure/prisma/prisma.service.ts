@@ -10,8 +10,22 @@ export class PrismaService
 {
   constructor(configService: ConfigService) {
     const connectionString = configService.getOrThrow<string>('DATABASE_URL');
+    const max = Number(configService.getOrThrow<number>('DB_POOL_MAX'));
+    const idleTimeoutMillis = Number(
+      configService.getOrThrow<number>('DB_POOL_IDLE_TIMEOUT'),
+    );
+    const connectionTimeoutMillis = Number(
+      configService.getOrThrow<number>('DB_POOL_CONNECTION_TIMEOUT'),
+    );
 
-    super({ adapter: new PrismaPg({ connectionString }) });
+    const adapter = new PrismaPg({
+      connectionString,
+      max,
+      idleTimeoutMillis,
+      connectionTimeoutMillis,
+    });
+
+    super({ adapter });
   }
 
   async onModuleInit() {

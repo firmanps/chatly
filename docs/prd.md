@@ -2,14 +2,14 @@
 
 ## Authentication System — NestJS Backend
 
-| Informasi           | Detail                                                         |
-| ------------------- | -------------------------------------------------------------- |
-| Versi dokumen       | 1.0                                                            |
-| Terakhir diperbarui | 4 Desember 2026                                                |
-| Tahap project       | Backend development — Authentication                           |
-| Arsitektur          | Modular monolith dalam monorepo                                |
+| Informasi           | Detail                                                               |
+| ------------------- | -------------------------------------------------------------------- |
+| Versi dokumen       | 1.0                                                                  |
+| Terakhir diperbarui | 4 Desember 2026                                                      |
+| Tahap project       | Backend development — Authentication                                 |
+| Arsitektur          | Modular monolith dalam monorepo                                      |
 | Fokus saat ini      | Login dan sesi lokal teruji; Google OAuth tersedia untuk uji browser |
-| Sumber status       | Analisis repository dan hasil E2E lokal pada bagian 12        |
+| Sumber status       | Analisis repository dan hasil E2E lokal pada bagian 12               |
 
 > Dokumen ini merupakan PRD sekaligus development tracker. Checklist `[x]` mencatat pekerjaan yang sudah dilalui. Bukti pengujian, cakupan, dan keterbatasannya dicatat di bagian 12.
 
@@ -51,9 +51,9 @@ Registrasi lokal menggunakan Redis sebagai penyimpanan sementara. Akun baru disi
 | Pino / nestjs-pino                  | Structured logging                                              |
 | class-validator / class-transformer | Validasi dan transformasi DTO                                   |
 | Swagger / OpenAPI                   | Dokumentasi dan testing API                                     |
-| Google Auth Library + OIDC         | Pertukaran authorization code dan validasi Google ID token      |
-| JWT / @nestjs/jwt                   | Penerbitan access dan refresh token untuk login lokal            |
-| Node test runner + Supertest        | E2E registrasi dan sesi; Jest tetap tersedia untuk unit test              |
+| Google Auth Library + OIDC          | Pertukaran authorization code dan validasi Google ID token      |
+| JWT / @nestjs/jwt                   | Penerbitan access dan refresh token untuk login lokal           |
+| Node test runner + Supertest        | E2E registrasi dan sesi; Jest tetap tersedia untuk unit test    |
 | pnpm                                | Package manager monorepo                                        |
 | Next.js / React Native              | Client web/mobile (integrasi di luar tahap backend saat ini)    |
 
@@ -135,23 +135,23 @@ erDiagram
 
 ## 5. Functional requirements
 
-| ID    | Fitur            | Kebutuhan / acceptance criteria                                                                                                       | Status                                 |
-| ----- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------- |
-| FR-01 | Register lokal   | Validasi DTO, email unik, hash password, pending registration di Redis, enqueue OTP; tidak membuat user PostgreSQL sebelum verifikasi | Teruji E2E lokal                       |
-| FR-02 | Kirim OTP        | Worker membaca pending registration, menghasilkan OTP 6 digit, menyimpan HMAC hash dengan TTL, mengirim email                         | Teruji E2E lokal                       |
-| FR-03 | Verifikasi email | OTP valid dan registrasi aktif menghasilkan satu user terverifikasi; OTP salah/kedaluwarsa ditolak                                    | Teruji E2E lokal                       |
-| FR-04 | Resend OTP       | Cooldown 60 detik, maksimum 3 resend, job ID baru, OTP lama dinonaktifkan, retry job lama tidak mengaktifkan ulang OTP                | Teruji E2E lokal                       |
-| FR-05 | Login lokal      | Email dan password benar serta email terverifikasi; akun tanpa password lokal ditolak secara aman                                     | Teruji E2E lokal                       |
-| FR-06 | JWT              | Access token dan refresh token dengan secret terpisah, expiry, guard dan strategy                                                     | Teruji E2E lokal                       |
-| FR-07 | Session          | Hash refresh token, expiry, rotasi atomik, multi-device, revocation                                                                   | Teruji E2E lokal                       |
-| FR-08 | Profile / me     | Endpoint terproteksi; tidak mengembalikan password/token hash                                                                         | Teruji E2E lokal                       |
-| FR-09 | Logout           | Cabut sesi aktif; refresh token tidak bisa digunakan kembali                                                                          | Teruji E2E lokal                       |
-| FR-10 | Logout all       | Cabut seluruh sesi milik user terautentikasi                                                                                          | Teruji E2E lokal                       |
+| ID    | Fitur            | Kebutuhan / acceptance criteria                                                                                                       | Status            |
+| ----- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------- | ----------------- |
+| FR-01 | Register lokal   | Validasi DTO, email unik, hash password, pending registration di Redis, enqueue OTP; tidak membuat user PostgreSQL sebelum verifikasi | Teruji E2E lokal  |
+| FR-02 | Kirim OTP        | Worker membaca pending registration, menghasilkan OTP 6 digit, menyimpan HMAC hash dengan TTL, mengirim email                         | Teruji E2E lokal  |
+| FR-03 | Verifikasi email | OTP valid dan registrasi aktif menghasilkan satu user terverifikasi; OTP salah/kedaluwarsa ditolak                                    | Teruji E2E lokal  |
+| FR-04 | Resend OTP       | Cooldown 60 detik, maksimum 3 resend, job ID baru, OTP lama dinonaktifkan, retry job lama tidak mengaktifkan ulang OTP                | Teruji E2E lokal  |
+| FR-05 | Login lokal      | Email dan password benar serta email terverifikasi; akun tanpa password lokal ditolak secara aman                                     | Teruji E2E lokal  |
+| FR-06 | JWT              | Access token dan refresh token dengan secret terpisah, expiry, guard dan strategy                                                     | Teruji E2E lokal  |
+| FR-07 | Session          | Hash refresh token, expiry, rotasi atomik, multi-device, revocation                                                                   | Teruji E2E lokal  |
+| FR-08 | Profile / me     | Endpoint terproteksi; tidak mengembalikan password/token hash                                                                         | Teruji E2E lokal  |
+| FR-09 | Logout           | Cabut sesi aktif; refresh token tidak bisa digunakan kembali                                                                          | Teruji E2E lokal  |
+| FR-10 | Logout all       | Cabut seluruh sesi milik user terautentikasi                                                                                          | Teruji E2E lokal  |
 | FR-11 | Google OAuth     | Validasi identitas Google, gunakan `sub` sebagai provider ID; buat/cari akun dan keluarkan token aplikasi                             | Diimplementasikan |
-| FR-12 | Account linking  | Hubungkan Google ke akun lokal dengan sesi aktif, konfirmasi password lokal, dan verifikasi identitas Google                         | Diimplementasikan |
-| FR-13 | Forgot password  | Kirim kode reset dengan batas request; response tidak membocorkan keberadaan akun                                                     | Belum                                  |
-| FR-14 | Reset password   | Validasi kode sekali pakai, hash password baru, cabut sesi sesuai kebijakan                                                           | Belum                                  |
-| FR-15 | Rate limiting    | Batasi request berdasarkan IP dan identitas relevan; HTTP 429 saat melampaui batas                                                    | Belum lengkap                          |
+| FR-12 | Account linking  | Hubungkan Google ke akun lokal dengan sesi aktif, konfirmasi password lokal, dan verifikasi identitas Google                          | Diimplementasikan |
+| FR-13 | Forgot password  | Kirim kode reset dengan batas request; response tidak membocorkan keberadaan akun                                                     | Belum             |
+| FR-14 | Reset password   | Validasi kode sekali pakai, hash password baru, cabut sesi sesuai kebijakan                                                           | Belum             |
+| FR-15 | Rate limiting    | Batasi request berdasarkan IP dan identitas relevan; HTTP 429 saat melampaui batas                                                    | Belum lengkap     |
 
 ## 6. Alur registrasi yang sudah dirancang
 
@@ -203,21 +203,21 @@ OTP pada contoh implementasi terakhir memiliki batas waktu sejak job di-enqueue 
 
 ## 8. API contract dan status
 
-| Method | Endpoint                | Status               | HTTP utama              |
-| ------ | ----------------------- | -------------------- | ----------------------- |
-| POST   | `/auth/register`        | Teruji E2E lokal     | 201, 400, 409, 503      |
-| POST   | `/auth/verify-email`    | Teruji E2E lokal     | 200, 400, 409, 410      |
-| POST   | `/auth/resend-otp`      | Teruji E2E lokal     | 200, 409, 410, 429, 503 |
-| POST   | `/auth/login`           | Teruji E2E lokal     | 200, 400, 401, 403, 415 |
-| POST   | `/auth/refresh`         | Teruji E2E lokal     | 200, 401, 403           |
-| GET    | `/auth/me`              | Teruji E2E lokal     | 200, 401                |
-| POST   | `/auth/logout`          | Teruji E2E lokal     | 200, 401, 403           |
-| POST   | `/auth/logout-all`      | Teruji E2E lokal     | 200, 401, 403           |
-| GET    | `/auth/google`          | Diimplementasikan    | 302, 503                |
-| GET    | `/auth/google/callback` | Diimplementasikan    | 302, 401, 403, 409      |
-| POST   | `/auth/google/link`     | Diimplementasikan    | 201, 400, 401, 403, 503 |
-| POST   | `/auth/forgot-password` | Belum                | 200/202, 429            |
-| POST   | `/auth/reset-password`  | Belum                | 200, 400, 429           |
+| Method | Endpoint                | Status            | HTTP utama              |
+| ------ | ----------------------- | ----------------- | ----------------------- |
+| POST   | `/auth/register`        | Teruji E2E lokal  | 201, 400, 409, 503      |
+| POST   | `/auth/verify-email`    | Teruji E2E lokal  | 200, 400, 409, 410      |
+| POST   | `/auth/resend-otp`      | Teruji E2E lokal  | 200, 409, 410, 429, 503 |
+| POST   | `/auth/login`           | Teruji E2E lokal  | 200, 400, 401, 403, 415 |
+| POST   | `/auth/refresh`         | Teruji E2E lokal  | 200, 401, 403           |
+| GET    | `/auth/me`              | Teruji E2E lokal  | 200, 401                |
+| POST   | `/auth/logout`          | Teruji E2E lokal  | 200, 401, 403           |
+| POST   | `/auth/logout-all`      | Teruji E2E lokal  | 200, 401, 403           |
+| GET    | `/auth/google`          | Diimplementasikan | 302, 503                |
+| GET    | `/auth/google/callback` | Diimplementasikan | 302, 401, 403, 409      |
+| POST   | `/auth/google/link`     | Diimplementasikan | 201, 400, 401, 403, 503 |
+| POST   | `/auth/forgot-password` | Belum             | 200/202, 429            |
+| POST   | `/auth/reset-password`  | Belum             | 200, 400, 429           |
 
 Status endpoint yang belum dibuat merupakan rancangan, bukan kontrak final.
 
@@ -434,7 +434,7 @@ Port 4000 adalah contoh; gunakan port backend aktual. Login mewajibkan `JWT_ACCE
 - [x] Account linking dengan konfirmasi password lokal
 - [x] Integrasi JWT dan session yang sama dengan login lokal
 - [x] E2E dengan PostgreSQL dan Redis nyata serta respons Google tiruan
-- [ ] Uji browser memakai akun Google dan kredensial Cloud Console
+- [x] Uji browser memakai akun Google dan kredensial Cloud Console
 
 ### Phase 5 — Password recovery and security
 
@@ -455,33 +455,33 @@ E2E dijalankan pada PostgreSQL 16 dan Redis lokal dengan `noeviction`, worker Bu
 
 E2E Fase 4 mencakup pembuatan akun Google-only, login ulang berdasarkan `sub`, cookie sesi dan refresh, penolakan state yang salah atau dipakai ulang, nonce yang salah, dan account linking eksplisit. Pertukaran code serta verifikasi signature Google disimulasikan dalam pengujian. Uji browser melalui Google masih terbuka.
 
-| Test | Skenario                                     | Expected                                  | Aktual                  |
-| ---- | -------------------------------------------- | ----------------------------------------- | ----------------------- |
-| T01  | Register dengan data valid                   | 201; pending Redis; belum ada user DB     | Lulus E2E |
-| T02  | Email format salah                           | 400                                       | Lulus E2E |
-| T03  | Email sudah terdaftar                        | 409                                       | Lulus E2E |
-| T04  | Worker memproses job                         | Email OTP diterima; hash tersedia         | Lulus E2E; inbox nyata belum diuji |
-| T05  | OTP valid                                    | 200; satu user terverifikasi              | Lulus E2E |
-| T06  | OTP salah                                    | 400; attempts bertambah                   | Lulus E2E |
-| T07  | OTP kedaluwarsa                              | 400                                       | Lulus E2E |
-| T08  | Lima percobaan salah                         | OTP ditolak termasuk percobaan berikutnya | Lulus E2E |
-| T09  | Registrasi kedaluwarsa                       | 410                                       | Lulus E2E |
-| T10  | Resend saat cooldown                         | 429                                       | Lulus E2E |
-| T11  | Resend setelah cooldown                      | 200; job baru                             | Lulus E2E |
-| T12  | Resend melebihi batas 3                      | 429                                       | Lulus E2E |
-| T13  | OTP lama setelah resend                      | Ditolak jika nilainya berbeda             | Lulus E2E |
-| T14  | OTP terbaru                                  | 200                                       | Lulus E2E |
-| T15  | Dua resend paralel                           | Satu 200, satu 429                        | Lulus E2E |
-| T16  | Retry job lama setelah resend                | Tidak mengaktifkan OTP lama               | Lulus E2E; jalur worker untuk job lama diuji melalui OtpService |
-| T17  | Dua verify paralel                           | Tidak membuat akun ganda                  | Lulus E2E |
-| T18  | PostgreSQL gagal sementara                   | Retry verifikasi selama TTL masih berlaku | Lulus E2E; kegagalan tulis disimulasikan di PostgreSQL |
-| T19  | Queue gagal enqueue                          | Error terkendali; recovery terdefinisi    | Lulus E2E; kegagalan enqueue disimulasikan |
-| T20  | Login dengan akun Google-only/password salah | 401 generik                               | Lulus E2E |
-| T21  | `/auth/me` dengan access token dan sesi aktif | 200; profil tanpa hash atau token | Lulus E2E |
-| T22  | `/auth/refresh` dengan cookie aktif | 200; pasangan cookie baru, hash baru, expiry sesi tetap | Lulus E2E |
-| T23  | Reuse dan refresh paralel dengan token yang sama | Maksimal satu rotasi; sesi terkait dicabut | Lulus E2E |
-| T24  | Logout satu sesi dan logout semua sesi | Token sesi yang dicabut ditolak; akun lain tetap aktif | Lulus E2E |
-| T25  | POST sesi tanpa header CSRF | 403 | Lulus E2E |
+| Test | Skenario                                         | Expected                                                | Aktual                                                          |
+| ---- | ------------------------------------------------ | ------------------------------------------------------- | --------------------------------------------------------------- |
+| T01  | Register dengan data valid                       | 201; pending Redis; belum ada user DB                   | Lulus E2E                                                       |
+| T02  | Email format salah                               | 400                                                     | Lulus E2E                                                       |
+| T03  | Email sudah terdaftar                            | 409                                                     | Lulus E2E                                                       |
+| T04  | Worker memproses job                             | Email OTP diterima; hash tersedia                       | Lulus E2E; inbox nyata belum diuji                              |
+| T05  | OTP valid                                        | 200; satu user terverifikasi                            | Lulus E2E                                                       |
+| T06  | OTP salah                                        | 400; attempts bertambah                                 | Lulus E2E                                                       |
+| T07  | OTP kedaluwarsa                                  | 400                                                     | Lulus E2E                                                       |
+| T08  | Lima percobaan salah                             | OTP ditolak termasuk percobaan berikutnya               | Lulus E2E                                                       |
+| T09  | Registrasi kedaluwarsa                           | 410                                                     | Lulus E2E                                                       |
+| T10  | Resend saat cooldown                             | 429                                                     | Lulus E2E                                                       |
+| T11  | Resend setelah cooldown                          | 200; job baru                                           | Lulus E2E                                                       |
+| T12  | Resend melebihi batas 3                          | 429                                                     | Lulus E2E                                                       |
+| T13  | OTP lama setelah resend                          | Ditolak jika nilainya berbeda                           | Lulus E2E                                                       |
+| T14  | OTP terbaru                                      | 200                                                     | Lulus E2E                                                       |
+| T15  | Dua resend paralel                               | Satu 200, satu 429                                      | Lulus E2E                                                       |
+| T16  | Retry job lama setelah resend                    | Tidak mengaktifkan OTP lama                             | Lulus E2E; jalur worker untuk job lama diuji melalui OtpService |
+| T17  | Dua verify paralel                               | Tidak membuat akun ganda                                | Lulus E2E                                                       |
+| T18  | PostgreSQL gagal sementara                       | Retry verifikasi selama TTL masih berlaku               | Lulus E2E; kegagalan tulis disimulasikan di PostgreSQL          |
+| T19  | Queue gagal enqueue                              | Error terkendali; recovery terdefinisi                  | Lulus E2E; kegagalan enqueue disimulasikan                      |
+| T20  | Login dengan akun Google-only/password salah     | 401 generik                                             | Lulus E2E                                                       |
+| T21  | `/auth/me` dengan access token dan sesi aktif    | 200; profil tanpa hash atau token                       | Lulus E2E                                                       |
+| T22  | `/auth/refresh` dengan cookie aktif              | 200; pasangan cookie baru, hash baru, expiry sesi tetap | Lulus E2E                                                       |
+| T23  | Reuse dan refresh paralel dengan token yang sama | Maksimal satu rotasi; sesi terkait dicabut              | Lulus E2E                                                       |
+| T24  | Logout satu sesi dan logout semua sesi           | Token sesi yang dicabut ditolak; akun lain tetap aktif  | Lulus E2E                                                       |
+| T25  | POST sesi tanpa header CSRF                      | 403                                                     | Lulus E2E                                                       |
 
 ### 12.1 Cara testing cepat (development saja)
 
@@ -501,23 +501,23 @@ Konfigurasi TTL testing yang pernah dibahas: OTP 20 detik, cooldown 3 detik, reg
 
 ## 13. Non-functional requirements dan technical debt
 
-| Area             | Requirement / pekerjaan tersisa                                                                                                              |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| Security         | Jangan log password, OTP, token, cookie, authorization header; sanitasi error                                                                |
-| Brute force      | Batasi percobaan per OTP dan total percobaan per registrasi/email/IP agar resend/register baru tidak menjadi bypass                          |
-| Email ownership  | Validasi format bukan bukti kepemilikan; gunakan OTP. Google email hanya dipercaya sesuai validasi identitas dan otoritas email provider     |
-| Google linking   | Jangan gabungkan akun otomatis hanya berdasarkan alamat email                                                                                |
-| Consistency      | Redis dan PostgreSQL tidak berbagi transaksi; unique constraint dan registrationId membantu mencegah duplikasi                               |
-| Verify recovery  | OTP yang sudah divalidasi masih dapat dicoba selama TTL jika DB gagal; pastikan state dan response retry aman, termasuk saat response hilang |
+| Area             | Requirement / pekerjaan tersisa                                                                                                                                                  |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Security         | Jangan log password, OTP, token, cookie, authorization header; sanitasi error                                                                                                    |
+| Brute force      | Batasi percobaan per OTP dan total percobaan per registrasi/email/IP agar resend/register baru tidak menjadi bypass                                                              |
+| Email ownership  | Validasi format bukan bukti kepemilikan; gunakan OTP. Google email hanya dipercaya sesuai validasi identitas dan otoritas email provider                                         |
+| Google linking   | Jangan gabungkan akun otomatis hanya berdasarkan alamat email                                                                                                                    |
+| Consistency      | Redis dan PostgreSQL tidak berbagi transaksi; unique constraint dan registrationId membantu mencegah duplikasi                                                                   |
+| Verify recovery  | OTP yang sudah divalidasi masih dapat dicoba selama TTL jika DB gagal; pastikan state dan response retry aman, termasuk saat response hilang                                     |
 | Queue failure    | Register membersihkan pending state saat enqueue gagal; resend memulihkan state selama worker belum menerbitkan OTP baru. Kegagalan Redis saat pemulihan masih mengandalkan TTL. |
-| Email delivery   | Resend menerima request tidak menjamin inbox delivery; pantau bounce/delivery bila diperlukan                                                |
-| Retry            | Job ID dan idempotency key konsisten; klasifikasikan error permanen vs sementara                                                             |
-| Redis durability | Gunakan konfigurasi persistensi dan noeviction yang sesuai untuk BullMQ; pertimbangkan isolasi cache dari queue                              |
-| Redis cluster    | Lua multi-key yang dibuat mengasumsikan standalone; jika cluster, gunakan hash tags dan kaji kembali key design                              |
-| Session security | Rotasi, revocation, expiry, dan reuse detection teruji untuk transport cookie web. Transport token mobile masih perlu ditentukan. |
-| API security     | HTTPS production, CORS terbatas, Swagger tidak terbuka publik tanpa perlindungan                                                             |
-| Performance      | Pengiriman email asynchronous; target latency numerik belum ditentukan atau diukur                                                           |
-| Observability    | Structured logs, request correlation, monitoring job gagal tanpa membocorkan secret                                                          |
+| Email delivery   | Resend menerima request tidak menjamin inbox delivery; pantau bounce/delivery bila diperlukan                                                                                    |
+| Retry            | Job ID dan idempotency key konsisten; klasifikasikan error permanen vs sementara                                                                                                 |
+| Redis durability | Gunakan konfigurasi persistensi dan noeviction yang sesuai untuk BullMQ; pertimbangkan isolasi cache dari queue                                                                  |
+| Redis cluster    | Lua multi-key yang dibuat mengasumsikan standalone; jika cluster, gunakan hash tags dan kaji kembali key design                                                                  |
+| Session security | Rotasi, revocation, expiry, dan reuse detection teruji untuk transport cookie web. Transport token mobile masih perlu ditentukan.                                                |
+| API security     | HTTPS production, CORS terbatas, Swagger tidak terbuka publik tanpa perlindungan                                                                                                 |
+| Performance      | Pengiriman email asynchronous; target latency numerik belum ditentukan atau diukur                                                                                               |
+| Observability    | Structured logs, request correlation, monitoring job gagal tanpa membocorkan secret                                                                                              |
 
 ## 14. Next action — melanjutkan pekerjaan
 
