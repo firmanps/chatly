@@ -23,6 +23,7 @@ export class PrismaService
       max,
       idleTimeoutMillis,
       connectionTimeoutMillis,
+      application_name: 'chatly-api',
     });
 
     super({ adapter });
