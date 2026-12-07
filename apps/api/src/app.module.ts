@@ -9,6 +9,7 @@ import { MailModule } from './modules/mail/mail.module';
 import { HealthController } from './infrastructure/health.controller';
 import { UsersModule } from './modules/users/users.module';
 import { ConversationsModule } from './modules/conversations/conversations.module';
+import { MessagesModule } from './modules/messages/messages.module';
 
 @Module({
   imports: [
@@ -21,6 +22,7 @@ import { ConversationsModule } from './modules/conversations/conversations.modul
     AuthModule,
     UsersModule,
     ConversationsModule,
+    MessagesModule,
     QueueModule,
     MailModule,
   ],

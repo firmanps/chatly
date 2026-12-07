@@ -24,6 +24,14 @@ export class HttpExceptionFilter implements ExceptionFilter {
 
     const exceptionResponse =
       exception instanceof HttpException ? exception.getResponse() : null;
+    const code =
+      status < 500 &&
+      exceptionResponse !== null &&
+      typeof exceptionResponse === 'object' &&
+      'code' in exceptionResponse &&
+      typeof exceptionResponse.code === 'string'
+        ? exceptionResponse.code
+        : undefined;
 
     let message: string | string[] = 'Internal server error';
 
@@ -47,6 +55,7 @@ export class HttpExceptionFilter implements ExceptionFilter {
     response.status(status).json({
       success: false,
       statusCode: status,
+      ...(code !== undefined && { code }),
       message,
       timestamp: new Date().toISOString(),
       path: request.path,

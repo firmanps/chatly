@@ -83,3 +83,11 @@ Perubahan pada tahap analisis
 - Verifikasi akhir: 26/26 API E2E dan 22/22 unit test (8 suite) lulus; `pnpm run build`, `pnpm exec tsc --noEmit --incremental false`, ESLint seluruh API (`--max-warnings 0`), Prisma validate/generate, migration status pada DB uji, dan schema diff berhasil.
 - Perintah `prisma migrate status` sempat dijalankan sekali tanpa override URL; perintah status tersebut hanya membaca database yang dikonfigurasi lokal dan tidak melakukan perubahan. Seluruh penerapan dan pemeriksaan migration selanjutnya menggunakan URL PostgreSQL uji secara eksplisit.
 - Memperbarui checklist Phase 3 dan catatan Users E2E pada PRD. Tidak mengimplementasikan Messages Module/Phase 4; menunggu persetujuan terpisah dari pengembang.
+
+7 Desember 2026 — Phase 4 Messages Module
+- Menambahkan MessagesModule, controller, service, dan DTO. `POST /conversations/:id/messages` memakai access cookie dan CSRF; sender selalu berasal dari principal sesi, bukan dari request body.
+- Pengiriman menaikkan `Conversation.lastSequence`, menyimpan message dan memperbarui `lastMessageAt` dalam satu transaksi. Unique key `(conversationId, senderId, clientMessageId)` menangani retry: payload identik mengembalikan message lama tanpa sequence baru; payload berbeda menghasilkan HTTP 409 dengan `MESSAGE_IDEMPOTENCY_CONFLICT`.
+- Menambahkan `GET /conversations/:id/messages` untuk history `before` (sequence DESC) dan catch-up `afterSequence` (sequence ASC). Limit default 30, maksimum 100; response memakai `nextCursor`, `hasMore`, dan sequence string agar aman untuk BigInt. Akses send/read dibatasi pada member; nonmember menerima 404.
+- Memperluas exception filter agar meneruskan error `code` yang eksplisit dan aman ke response; menambahkan unit test service serta E2E untuk auth/CSRF, batas konten, idempotency paralel, konflik, membership, sequence paralel, history dan catch-up.
+- Verifikasi pada PostgreSQL 16 dan Redis `noeviction` sementara: 28/28 API E2E, 29/29 unit test (9 suite), `pnpm run build`, TypeScript, ESLint seluruh API, Prisma validate, dan migration status lulus. Tidak ada schema/migration baru untuk Phase 4; database test dibuang setelah validasi.
+- Memperbarui kontrak dan checklist Phase 4 pada PRD. Phase 5 (Socket.IO, gateway, broadcast, rate limiting realtime) belum dimulai.
