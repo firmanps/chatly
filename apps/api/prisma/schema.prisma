@@ -19,8 +19,23 @@ model User {
 
   oauthAccounts OAuthAccounts[]
   sessions      Sessions[]
+  passwordReset PasswordReset?
 
   @@map("users")
+}
+
+model PasswordReset {
+  userId      String    @id @map("user_id") @db.Uuid
+  requestId   String    @map("request_id") @db.Uuid
+  codeHash    String    @map("code_hash") @db.VarChar(64)
+  requestedAt DateTime  @map("requested_at")
+  expiresAt   DateTime  @map("expires_at")
+  attempts    Int       @default(0)
+  consumedAt  DateTime? @map("consumed_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("password_resets")
 }
 
 enum OAuthProvider {

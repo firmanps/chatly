@@ -5,6 +5,7 @@ import {
   Header,
   HttpCode,
   HttpStatus,
+  Ip,
   Post,
   Req,
   Res,
@@ -12,6 +13,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import {
+  ApiAcceptedResponse,
   ApiBadRequestResponse,
   ApiConflictResponse,
   ApiCookieAuth,
@@ -35,11 +37,17 @@ import {
 } from './auth-cookies';
 import { AuthService } from './auth.service';
 import { LoginDto } from './dto/login.dto';
+import {
+  ForgotPasswordDto,
+  ResetPasswordDto,
+} from './dto/password-recovery.dto';
 import { RegisterDto } from './dto/register.dto';
 import { ResendOtpDto } from './dto/resend-otp.dto';
 import { VerifyEmailDto } from './dto/verify-email.dto';
 import { AccessTokenGuard } from './guards/access-token.guard';
 import { SessionCsrfGuard } from './guards/session-csrf.guard';
+import { AuthRateLimitService } from './services/auth-rate-limit.service';
+import { PasswordRecoveryService } from './services/password-recovery.service';
 import { AccessPrincipal, SessionService } from './services/session.service';
 
 type AuthenticatedRequest = Request & { user: AccessPrincipal };
@@ -56,6 +64,8 @@ export class AuthController {
     private readonly authService: AuthService,
     private readonly authCookies: AuthCookies,
     private readonly sessions: SessionService,
+    private readonly rateLimit: AuthRateLimitService,
+    private readonly recovery: PasswordRecoveryService,
   ) {}
 
   @Post('login')
@@ -71,19 +81,66 @@ export class AuthController {
   @ApiBadRequestResponse({ description: 'Invalid request data' })
   @ApiUnauthorizedResponse({ description: 'Invalid email or password' })
   @ApiForbiddenResponse({ description: 'Email is not verified' })
+  @ApiTooManyRequestsResponse({ description: 'Login limit reached' })
   @ApiUnsupportedMediaTypeResponse({ description: 'Expected application/json' })
   async login(
     @Body() dto: LoginDto,
     @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ) {
-    if (!request.is('application/json')) {
-      throw new UnsupportedMediaTypeException('Expected application/json');
-    }
+    this.requireJson(request);
+    await this.rateLimit.check('login', request.ip, dto.email);
 
     const { data, ...result } = await this.authService.login(dto);
     this.authCookies.set(response, data);
     return { ...result, data: { expiresIn: data.expiresIn } };
+  }
+
+  @Post('forgot-password')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ summary: 'Request a password reset code' })
+  @ApiAcceptedResponse({
+    description: 'Generic response for any valid email address',
+  })
+  @ApiBadRequestResponse({ description: 'Invalid email format' })
+  @ApiUnsupportedMediaTypeResponse({ description: 'Expected application/json' })
+  @ApiTooManyRequestsResponse({ description: 'Recovery request limit reached' })
+  @ApiServiceUnavailableResponse({
+    description: 'Password recovery temporarily unavailable',
+  })
+  async forgotPassword(
+    @Body() dto: ForgotPasswordDto,
+    @Req() request: Request,
+  ) {
+    this.requireJson(request);
+    await this.rateLimit.check('forgot', request.ip, dto.email);
+    return this.recovery.request(dto.email);
+  }
+
+  @Post('reset-password')
+  @HttpCode(HttpStatus.OK)
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ summary: 'Reset the password and revoke all sessions' })
+  @ApiOkResponse({ description: 'Password changed and all sessions revoked' })
+  @ApiBadRequestResponse({
+    description: 'Invalid request or invalid or expired reset code',
+  })
+  @ApiUnsupportedMediaTypeResponse({ description: 'Expected application/json' })
+  @ApiTooManyRequestsResponse({ description: 'Recovery attempt limit reached' })
+  @ApiServiceUnavailableResponse({
+    description: 'Authentication temporarily unavailable',
+  })
+  async resetPassword(
+    @Body() dto: ResetPasswordDto,
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    this.requireJson(request);
+    await this.rateLimit.check('reset', request.ip, dto.email);
+    const result = await this.recovery.reset(dto);
+    this.authCookies.clear(response);
+    return result;
   }
 
   @Get('me')
@@ -175,7 +232,9 @@ export class AuthController {
   @ApiServiceUnavailableResponse({
     description: 'Unable to queue verification email',
   })
-  register(@Body() dto: RegisterDto) {
+  @ApiTooManyRequestsResponse({ description: 'Registration limit reached' })
+  async register(@Body() dto: RegisterDto, @Ip() ip: string) {
+    await this.rateLimit.check('register', ip, dto.email);
     return this.authService.register(dto);
   }
 
@@ -199,7 +258,8 @@ export class AuthController {
   @ApiServiceUnavailableResponse({
     description: 'Unable to queue verification email',
   })
-  resendOtp(@Body() dto: ResendOtpDto) {
+  async resendOtp(@Body() dto: ResendOtpDto, @Ip() ip: string) {
+    await this.rateLimit.check('resend', ip, dto.registrationId);
     return this.authService.resendOtp(dto);
   }
 
@@ -220,7 +280,18 @@ export class AuthController {
   @ApiConflictResponse({
     description: 'Email already registered',
   })
-  verifyEmail(@Body() dto: VerifyEmailDto) {
+  @ApiTooManyRequestsResponse({ description: 'Verification limit reached' })
+  @ApiServiceUnavailableResponse({
+    description: 'Authentication temporarily unavailable',
+  })
+  async verifyEmail(@Body() dto: VerifyEmailDto, @Ip() ip: string) {
+    await this.rateLimit.check('verify', ip, dto.registrationId);
     return this.authService.verifyEmail(dto);
+  }
+
+  private requireJson(request: Request) {
+    if (!request.is('application/json')) {
+      throw new UnsupportedMediaTypeException('Expected application/json');
+    }
   }
 }

@@ -10,6 +10,7 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
       useFactory: (configService: ConfigService) => ({
         connection: {
           url: configService.getOrThrow<string>('REDIS_URL'),
+          connectTimeout: 5000,
         },
         defaultJobOptions: {
           attempts: 3,
@@ -18,10 +19,7 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
             delay: 1000,
           },
           removeOnComplete: true,
-          removeOnFail: {
-            age: 86400,
-            count: 1000,
-          },
+          removeOnFail: { age: 3600, count: 1000 },
         },
       }),
     }),

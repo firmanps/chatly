@@ -22,6 +22,12 @@ export class OtpService {
     private readonly configService: ConfigService,
   ) {
     this.secret = this.configService.getOrThrow<string>('OTP_SECRET');
+    if (
+      this.configService.get('NODE_ENV') === 'production' &&
+      Buffer.byteLength(this.secret.trim()) < 32
+    ) {
+      throw new Error('OTP_SECRET must be at least 32 bytes in production');
+    }
 
     this.expiresIn = Number(this.configService.getOrThrow('OTP_EXPIRES_IN'));
 

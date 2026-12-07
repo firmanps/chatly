@@ -22,6 +22,7 @@ import { AuthService } from './auth.service';
 import { LinkGoogleDto } from './dto/link-google.dto';
 import { AccessTokenGuard } from './guards/access-token.guard';
 import { SessionCsrfGuard } from './guards/session-csrf.guard';
+import { AuthRateLimitService } from './services/auth-rate-limit.service';
 import {
   GOOGLE_FLOW_TTL,
   GoogleAuthService,
@@ -38,6 +39,7 @@ export class GoogleAuthController {
     private readonly google: GoogleAuthService,
     private readonly auth: AuthService,
     private readonly cookies: AuthCookies,
+    private readonly rateLimit: AuthRateLimitService,
     config: ConfigService,
   ) {
     const secure = config.get('NODE_ENV') === 'production';
@@ -65,12 +67,14 @@ export class GoogleAuthController {
   @ApiOperation({
     summary: 'Confirm local password and obtain a Google linking URL',
   })
+  @ApiResponse({ status: 429, description: 'Linking attempt limit reached' })
   async link(
     @Body() dto: LinkGoogleDto,
     @Req() request: Request & { user: AccessPrincipal },
     @Res({ passthrough: true }) response: Response,
   ) {
     const { profile, sessionId } = request.user;
+    await this.rateLimit.check('link', request.ip, profile.email);
     const accessToken = readAuthCookie(request, ACCESS_COOKIE);
     const userId = await this.auth.verifyLocalCredentials({
       email: profile.email,
