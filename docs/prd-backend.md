@@ -333,7 +333,7 @@ Semua endpoint chat/users membutuhkan autentikasi. Gunakan global prefix/version
 | GET    | `/conversations/:id`                                      | P0          | 200, 401, 404                                  |
 | GET    | `/conversations/:id/messages?before=...&limit=30`         | P0          | 200, 400, 401, 404                             |
 | GET    | `/conversations/:id/messages?afterSequence=...&limit=100` | P0          | 200, 400, 401, 404                             |
-| POST   | `/conversations/:id/messages` (opsional HTTP fallback)    | P0 opsional | 201 baru / 200 replay, 400, 401, 404, 409, 429 |
+| POST   | `/conversations/:id/messages`                             | P0          | 201 baru / 200 replay, 400, 401, 403, 404, 409  |
 | PATCH  | `/conversations/:id/messages/:messageId`                  | P1          | 200, 400, 401, 403/404                         |
 | DELETE | `/conversations/:id/messages/:messageId`                  | P1          | 200, 401, 403/404                              |
 | POST   | `/conversations/:id/read`                                 | P1          | 200, 400, 401, 404                             |
@@ -372,6 +372,10 @@ Response (contoh, bukan hasil runtime):
 
 ### 7.2 Message data contract
 
+Kirim pesan melalui `POST /conversations/:id/messages` dengan cookie access dan header `X-CSRF-Protection: 1`. Client mengirim `clientMessageId` UUID serta `content`; `senderId` selalu diambil dari sesi terautentikasi. Pesan baru merespons 201, sedangkan retry idempotent merespons 200 dengan pesan yang sama. Penggunaan ID yang sama dengan konten berbeda merespons 409 `MESSAGE_IDEMPOTENCY_CONFLICT`.
+
+History dibaca melalui `GET /conversations/:id/messages?limit=30&before=<sequence>`. Catch-up memakai endpoint yang sama dengan `afterSequence=<sequence>`. Limit default 30 dan maksimum 100. Respons berisi `{ items, nextCursor, hasMore }`; gunakan `nextCursor` sebagai `before` atau `afterSequence` sesuai arah query. Sequence selalu diserialisasi sebagai string.
+
 ```json
 {
   "id": "df9893e7-e4b2-4dd2-9480-c88b3c52eeea",
@@ -388,7 +392,7 @@ Response (contoh, bukan hasil runtime):
 ### 7.3 Pagination & resync
 
 - Message history: sort `sequence DESC`, cursor exclusive `sequence < before`, fetch `limit + 1`, return `items`, `nextCursor`, `hasMore`; tanpa cursor ambil pesan terbaru.
-- Catch-up: sort `sequence ASC`, filter `sequence > afterSequence`, lanjutkan hingga habis. `before` dan `afterSequence` tidak boleh digunakan bersamaan. Semua sequence scoped ke conversation; parse string integer secara aman.
+- Catch-up: sort `sequence ASC`, filter `sequence > afterSequence`, lanjutkan dengan `nextCursor` hingga habis. `before` dan `afterSequence` tidak boleh digunakan bersamaan. Semua sequence scoped ke conversation; parse string integer secara aman.
 - Conversation list: sort `lastMessageAt DESC NULLS LAST`, `createdAt DESC`, `id DESC`; cursor opaque membawa tuple yang sesuai. Karena aktivitas conversation dapat berubah selama pagination, deduplikasi ID dan refetch daftar terbaru saat resync. Gunakan query/index yang cocok dengan ordering aktual.
 - User search: cursor stabil berdasarkan urutan nama dan ID atau ID saja jika desain awal memilih urutan tersebut; konsisten pada seluruh halaman.
 - Jangan mengembalikan daftar pesan tak terbatas atau memakai offset untuk histori chat yang terus bertambah.
@@ -668,16 +672,18 @@ Implementasi Users Module memakai limit pencarian Redis awal 30 request/user dan
 - [x] List conversations, detail, membership check, pagination
 - [x] Integration test concurrency dan unauthorized access
 
-Phase 3 selesai pada 7 Desember 2026. Migration diterapkan ke PostgreSQL uji terisolasi dan `prisma migrate status` melaporkan schema up to date. Validasi akhir: 26/26 API E2E, 22/22 unit test, build, TypeScript, dan ESLint lulus. Phase 4 belum dimulai dan menunggu persetujuan terpisah.
+Phase 3 selesai pada 7 Desember 2026. Migration diterapkan ke PostgreSQL uji terisolasi dan `prisma migrate status` melaporkan schema up to date. Validasi fase tersebut: 26/26 API E2E, 22/22 unit test, build, TypeScript, dan ESLint lulus.
 
 ### Phase 4 — Messages Module (P0)
 
-- [ ] Buat MessagesModule, service dan DTO
-- [ ] Implementasi send service, sequence counter, idempotency, transaction
-- [ ] History endpoint dengan before cursor
-- [ ] Catch-up endpoint/query dengan afterSequence
-- [ ] Test persistensi, concurrency, ordering, retry, invalid input
-- [ ] Opsional HTTP fallback untuk send (jika dibutuhkan)
+- [x] Buat MessagesModule, service dan DTO
+- [x] Implementasi send service, sequence counter, idempotency, transaction
+- [x] History endpoint dengan before cursor
+- [x] Catch-up endpoint/query dengan afterSequence
+- [x] Test persistensi, concurrency, ordering, retry, invalid input
+- [x] HTTP endpoint untuk send agar client API dapat mengirim pesan tanpa Socket.IO
+
+Phase 4 selesai pada 7 Desember 2026. Implementasi memakai transaksi PostgreSQL untuk menaikkan sequence, menyimpan pesan dan memperbarui `lastMessageAt`; unique constraint idempotency menangani retry bersamaan. E2E pada layanan uji terisolasi lulus 28/28, unit test lulus 29/29 (9 suite), serta build, TypeScript, ESLint, Prisma validate dan migration status lulus. Phase 5 (Socket.IO/realtime) belum dikerjakan.
 
 ### Phase 5 — Real-time chat (P0)
 

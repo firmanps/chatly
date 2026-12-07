@@ -127,6 +127,26 @@ void describe('Registration and local login (e2e)', () => {
       .set('X-CSRF-Protection', '1')
       .set('Cookie', `accessToken=${access}`)
       .send({ recipientId });
+  const sendMessage = (
+    access: string,
+    conversationId: string,
+    clientMessageId: string,
+    content: string,
+  ) =>
+    request(server)
+      .post(`/conversations/${conversationId}/messages`)
+      .set('X-CSRF-Protection', '1')
+      .set('Cookie', `accessToken=${access}`)
+      .send({ clientMessageId, content });
+  const readMessages = (
+    access: string,
+    conversationId: string,
+    query: Record<string, string | number> = {},
+  ) =>
+    request(server)
+      .get(`/conversations/${conversationId}/messages`)
+      .set('Cookie', `accessToken=${access}`)
+      .query(query);
   const refresh = (token: string) =>
     request(server)
       .post('/auth/refresh')
@@ -864,6 +884,260 @@ void describe('Registration and local login (e2e)', () => {
       'id',
       'name',
     ]);
+  });
+
+  void it('sends messages idempotently and enforces input, CSRF, and membership', async () => {
+    const sender = await verifiedAccount();
+    const recipient = await verifiedAccount();
+    const outsider = await verifiedAccount();
+    const senderSession = await newSession(sender.email);
+    const outsiderSession = await newSession(outsider.email);
+    const conversation = await createDirect(
+      senderSession.access,
+      recipient.id,
+    ).expect(201);
+    const conversationId = (conversation.body as { data: { id: string } }).data
+      .id;
+    const clientMessageId = randomUUID();
+
+    await request(server)
+      .post(`/conversations/${conversationId}/messages`)
+      .send({ clientMessageId, content: 'hello' })
+      .expect(401);
+    await request(server)
+      .post(`/conversations/${conversationId}/messages`)
+      .set('Cookie', `accessToken=${senderSession.access}`)
+      .send({ clientMessageId, content: 'hello' })
+      .expect(403);
+    await sendMessage(
+      senderSession.access,
+      conversationId,
+      clientMessageId,
+      ' \t ',
+    ).expect(400);
+    await sendMessage(
+      senderSession.access,
+      conversationId,
+      'not-a-uuid',
+      'hello',
+    ).expect(400);
+    await sendMessage(
+      senderSession.access,
+      conversationId,
+      randomUUID(),
+      'x'.repeat(4001),
+    ).expect(400);
+
+    const parallelRetries = await Promise.all([
+      sendMessage(
+        senderSession.access,
+        conversationId,
+        clientMessageId,
+        'hello',
+      ),
+      sendMessage(
+        senderSession.access,
+        conversationId,
+        clientMessageId,
+        'hello',
+      ),
+    ]);
+    assert.deepEqual(
+      parallelRetries.map(({ status }) => status).sort(),
+      [200, 201],
+    );
+    const results = parallelRetries.map(
+      ({ body }) =>
+        (body as { data: { id: string; senderId: string; sequence: string } })
+          .data,
+    );
+    assert.equal(results[0].id, results[1].id);
+    assert.ok(
+      results.every(
+        ({ senderId, sequence }) => senderId === sender.id && sequence === '1',
+      ),
+    );
+    assert.equal(await prisma.message.count({ where: { conversationId } }), 1);
+    const counterAfterRetry = await prisma.conversation.findUniqueOrThrow({
+      where: { id: conversationId },
+      select: { lastSequence: true },
+    });
+    assert.equal(counterAfterRetry.lastSequence, 1n);
+
+    const conflict = await sendMessage(
+      senderSession.access,
+      conversationId,
+      clientMessageId,
+      'different payload',
+    ).expect(409);
+    assert.equal(
+      (conflict.body as { code: string }).code,
+      'MESSAGE_IDEMPOTENCY_CONFLICT',
+    );
+    assert.equal(await prisma.message.count({ where: { conversationId } }), 1);
+    const maxLengthId = randomUUID();
+    await sendMessage(
+      senderSession.access,
+      conversationId,
+      maxLengthId,
+      'x'.repeat(4000),
+    ).expect(201);
+    const maxLengthMessage = await prisma.message.findUniqueOrThrow({
+      where: {
+        conversationId_senderId_clientMessageId: {
+          conversationId,
+          senderId: sender.id,
+          clientMessageId: maxLengthId,
+        },
+      },
+      select: { content: true },
+    });
+    assert.equal(maxLengthMessage.content?.length, 4000);
+    await sendMessage(
+      outsiderSession.access,
+      conversationId,
+      randomUUID(),
+      'not a member',
+    ).expect(404);
+    await readMessages(outsiderSession.access, conversationId).expect(404);
+    await readMessages(senderSession.access, conversationId, {
+      before: '1',
+      afterSequence: '0',
+    }).expect(400);
+    await readMessages(senderSession.access, conversationId, {
+      before: '01',
+    }).expect(400);
+    await readMessages(senderSession.access, conversationId, {
+      limit: '101',
+    }).expect(400);
+    await readMessages(senderSession.access, conversationId, {
+      afterSequence: '9223372036854775808',
+    }).expect(400);
+  });
+
+  void it('serializes concurrent message sequences and pages history and catch-up', async () => {
+    const first = await verifiedAccount();
+    const second = await verifiedAccount();
+    const firstSession = await newSession(first.email);
+    const secondSession = await newSession(second.email);
+    const conversation = await createDirect(
+      firstSession.access,
+      second.id,
+    ).expect(201);
+    const conversationId = (conversation.body as { data: { id: string } }).data
+      .id;
+
+    const sends = await Promise.all([
+      ...Array.from({ length: 6 }, (_, index) =>
+        sendMessage(
+          firstSession.access,
+          conversationId,
+          randomUUID(),
+          `first ${index}`,
+        ),
+      ),
+      ...Array.from({ length: 6 }, (_, index) =>
+        sendMessage(
+          secondSession.access,
+          conversationId,
+          randomUUID(),
+          `second ${index}`,
+        ),
+      ),
+    ]);
+    assert.ok(sends.every(({ status }) => status === 201));
+    const sentSequences = sends.map(({ body }) =>
+      BigInt((body as { data: { sequence: string } }).data.sequence),
+    );
+    assert.deepEqual(
+      sentSequences.slice().sort((left, right) => (left < right ? -1 : 1)),
+      Array.from({ length: 12 }, (_, index) => BigInt(index + 1)),
+    );
+
+    const stored = await prisma.message.findMany({
+      where: { conversationId },
+      orderBy: { sequence: 'asc' },
+    });
+    assert.equal(stored.length, 12);
+    assert.deepEqual(
+      stored.map(({ sequence }) => sequence),
+      Array.from({ length: 12 }, (_, index) => BigInt(index + 1)),
+    );
+    const conversationRecord = await prisma.conversation.findUniqueOrThrow({
+      where: { id: conversationId },
+      select: { lastSequence: true, lastMessageAt: true },
+    });
+    assert.equal(conversationRecord.lastSequence, 12n);
+    assert.equal(
+      conversationRecord.lastMessageAt?.toISOString(),
+      stored.at(-1)?.createdAt.toISOString(),
+    );
+
+    const newest = await readMessages(firstSession.access, conversationId)
+      .query({ limit: 5 })
+      .expect(200);
+    let page = newest.body as {
+      data: {
+        items: Array<{ sequence: string }>;
+        nextCursor: string | null;
+        hasMore: boolean;
+      };
+    };
+    assert.deepEqual(
+      page.data.items.map(({ sequence }) => sequence),
+      ['12', '11', '10', '9', '8'],
+    );
+    assert.equal(page.data.nextCursor, '8');
+    assert.equal(page.data.hasMore, true);
+
+    const older = await readMessages(firstSession.access, conversationId, {
+      before: page.data.nextCursor as string,
+      limit: '5',
+    }).expect(200);
+    page = older.body as typeof page;
+    assert.deepEqual(
+      page.data.items.map(({ sequence }) => sequence),
+      ['7', '6', '5', '4', '3'],
+    );
+    assert.equal(page.data.nextCursor, '3');
+    assert.equal(page.data.hasMore, true);
+
+    const oldest = await readMessages(firstSession.access, conversationId, {
+      before: page.data.nextCursor as string,
+      limit: '5',
+    }).expect(200);
+    page = oldest.body as typeof page;
+    assert.deepEqual(
+      page.data.items.map(({ sequence }) => sequence),
+      ['2', '1'],
+    );
+    assert.equal(page.data.nextCursor, null);
+    assert.equal(page.data.hasMore, false);
+
+    const catchUp = await readMessages(firstSession.access, conversationId, {
+      afterSequence: '4',
+      limit: '3',
+    }).expect(200);
+    page = catchUp.body as typeof page;
+    assert.deepEqual(
+      page.data.items.map(({ sequence }) => sequence),
+      ['5', '6', '7'],
+    );
+    assert.equal(page.data.nextCursor, '7');
+    assert.equal(page.data.hasMore, true);
+
+    const catchUpRemainder = await readMessages(
+      firstSession.access,
+      conversationId,
+      { afterSequence: page.data.nextCursor as string, limit: '100' },
+    ).expect(200);
+    page = catchUpRemainder.body as typeof page;
+    assert.deepEqual(
+      page.data.items.map(({ sequence }) => sequence),
+      ['8', '9', '10', '11', '12'],
+    );
+    assert.equal(page.data.nextCursor, null);
+    assert.equal(page.data.hasMore, false);
   });
 
   void it('rotates the refresh token, keeps the original expiry, and revokes on reuse', async () => {
