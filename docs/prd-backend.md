@@ -653,20 +653,22 @@ Target numerik merupakan asumsi awal yang perlu disetujui dan diukur. Catat konf
 - [x] PATCH `/users/me` dengan CSRF guard dan hanya mengubah nama
 - [x] GET `/users/search` dengan pencarian case-insensitive dan cursor pagination
 - [x] GET `/users/:id` untuk profil publik terverifikasi
-- [ ] Jalankan Users E2E untuk validation, authorization dan privacy (test sudah ditambahkan; perlu isolated DB/Redis)
+- [x] Jalankan Users E2E untuk validation, authorization dan privacy (26/26 API E2E lulus pada PostgreSQL dan Redis uji terisolasi)
 - [x] Perbarui dokumentasi Swagger dan checklist berdasarkan hasil aktual
 
-Implementasi Users Module memakai limit pencarian Redis awal 30 request/user dan 120 request/IP per 60 detik. Redis key memakai HMAC agar identitas tidak tersimpan langsung sebagai bagian key. Schema User belum memiliki status akun; eligibility saat ini dibatasi pada `emailVerifiedAt IS NOT NULL`. Unit test memeriksa validasi DTO, query/select privat, dan rate limit. Users E2E sudah ditambahkan pada `apps/api/test/registration.e2e-spec.ts`, namun tidak dijalankan karena `AUTH_E2E_DATABASE_URL` dan `AUTH_E2E_REDIS_URL` tidak tersedia di environment.
+Implementasi Users Module memakai limit pencarian Redis awal 30 request/user dan 120 request/IP per 60 detik. Redis key memakai HMAC agar identitas tidak tersimpan langsung sebagai bagian key. Schema User belum memiliki status akun; eligibility saat ini dibatasi pada `emailVerifiedAt IS NOT NULL`. Unit test memeriksa validasi DTO, query/select privat, dan rate limit. Users E2E pada `apps/api/test/registration.e2e-spec.ts` dijalankan bersama regression API pada PostgreSQL dan Redis uji terisolasi; seluruh 26 tes lulus.
 
 ### Phase 3 — Conversation schema & service (P0)
 
-- [ ] Tambahkan enum/model Conversation, ConversationMember, Message ke Prisma
-- [ ] Tambahkan relasi User, unique constraints, FK, indexes, CHECK migration
-- [ ] Migration, generate client dan validate existing auth compatibility
-- [ ] Buat ConversationsModule, controller, service dan DTO
-- [ ] Implementasi canonical directKey dan transaksi create/get DIRECT
-- [ ] List conversations, detail, membership check, pagination
-- [ ] Integration test concurrency dan unauthorized access
+- [x] Tambahkan enum/model Conversation, ConversationMember, Message ke Prisma
+- [x] Tambahkan relasi User, unique constraints, FK, indexes, CHECK migration
+- [x] Migration, generate client dan validate existing auth compatibility
+- [x] Buat ConversationsModule, controller, service dan DTO
+- [x] Implementasi canonical directKey dan transaksi create/get DIRECT
+- [x] List conversations, detail, membership check, pagination
+- [x] Integration test concurrency dan unauthorized access
+
+Phase 3 selesai pada 7 Desember 2026. Migration diterapkan ke PostgreSQL uji terisolasi dan `prisma migrate status` melaporkan schema up to date. Validasi akhir: 26/26 API E2E, 22/22 unit test, build, TypeScript, dan ESLint lulus. Phase 4 belum dimulai dan menunggu persetujuan terpisah.
 
 ### Phase 4 — Messages Module (P0)
 

@@ -71,3 +71,15 @@ Perubahan pada tahap analisis
 4 Desember 2026 — Perbaikan lint dan verifikasi build
 - Menghapus tiga import NestJS yang tidak terpakai dari MailController. Endpoint email uji tetap dinonaktifkan sesuai kondisi sebelumnya.
 - ESLint seluruh source dan tes API lulus tanpa error atau warning (`--max-warnings 0`, tanpa autofix). `pnpm build --force` dari root lulus dengan cache dilewati (1/1 task).
+
+7 Desember 2026 — Pemeriksaan prasyarat Phase 4 Messages Module
+- Membaca roadmap Phase 3 dan Phase 4 pada `docs/prd-backend.md` serta memeriksa `apps/api/prisma/schema.prisma` dan struktur modul API.
+- Phase 3 belum dikerjakan: schema hanya memiliki model auth, belum ada model `Conversation`, `ConversationMember`, atau `Message`, dan belum ada `ConversationsModule`.
+- Phase 4 membutuhkan conversation dan membership untuk otorisasi, sequence, pengiriman pesan, serta history. Tanpa prasyarat Phase 3, Messages Module tidak dapat diimplementasikan dengan tipe dan batas akses yang benar.
+- Pengembang menyetujui Phase 3 sebagai prasyarat, dengan instruksi berhenti setelah Phase 3 dan meminta persetujuan terpisah sebelum Phase 4.
+- Menambahkan model `Conversation`, `ConversationMember`, dan `Message`, enum, relasi pengguna, unique/index/FK, serta CHECK constraint untuk tipe conversation dan direct key. Migration chat diterapkan hanya ke PostgreSQL uji yang terisolasi; Prisma Client dibuat ulang dan schema divalidasi.
+- Menambahkan ConversationsModule dengan pembuatan/retrieval direct conversation yang atomik, key pasangan canonical, daftar cursor-paginated, detail, dan pemeriksaan keanggotaan. Menambahkan rate limit Redis untuk pembuatan direct conversation dengan HMAC key; helper Lua atomik dipakai bersama oleh Users dan Conversations rate limiter.
+- Menambahkan validasi input, dokumentasi Swagger, unit test, dan E2E concurrency serta akses member/nonmember. E2E dijalankan dengan PostgreSQL dan Redis sementara, tanpa mengubah tujuan database aplikasi lokal.
+- Verifikasi akhir: 26/26 API E2E dan 22/22 unit test (8 suite) lulus; `pnpm run build`, `pnpm exec tsc --noEmit --incremental false`, ESLint seluruh API (`--max-warnings 0`), Prisma validate/generate, migration status pada DB uji, dan schema diff berhasil.
+- Perintah `prisma migrate status` sempat dijalankan sekali tanpa override URL; perintah status tersebut hanya membaca database yang dikonfigurasi lokal dan tidak melakukan perubahan. Seluruh penerapan dan pemeriksaan migration selanjutnya menggunakan URL PostgreSQL uji secara eksplisit.
+- Memperbarui checklist Phase 3 dan catatan Users E2E pada PRD. Tidak mengimplementasikan Messages Module/Phase 4; menunggu persetujuan terpisah dari pengembang.

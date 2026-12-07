@@ -17,9 +17,11 @@ model User {
   createdAt       DateTime  @default(now()) @map("created_at")
   updatedAt       DateTime  @updatedAt @map("updated_at")
 
-  oauthAccounts OAuthAccounts[]
-  sessions      Sessions[]
-  passwordReset PasswordReset?
+  oauthAccounts           OAuthAccounts[]
+  sessions                Sessions[]
+  passwordReset           PasswordReset?
+  conversationMemberships ConversationMember[]
+  messages                Message[]
 
   @@map("users")
 }
@@ -40,6 +42,19 @@ model PasswordReset {
 
 enum OAuthProvider {
   GOOGLE
+}
+
+enum ConversationType {
+  DIRECT
+  GROUP
+}
+
+enum ConversationRole {
+  MEMBER
+}
+
+enum MessageType {
+  TEXT
 }
 
 model OAuthAccounts {
@@ -69,4 +84,55 @@ model Sessions {
   @@index([userId])
   @@index([expiresAt])
   @@map("sessions")
+}
+
+model Conversation {
+  id            String           @id @default(uuid()) @db.Uuid
+  type          ConversationType
+  directKey     String?          @unique @map("direct_key") @db.Text
+  name          String?          @db.Text
+  lastSequence  BigInt           @default(0) @map("last_sequence")
+  lastMessageAt DateTime?        @map("last_message_at") @db.Timestamptz(3)
+  createdAt     DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  members  ConversationMember[]
+  messages Message[]
+
+  @@index([lastMessageAt(sort: Desc), createdAt(sort: Desc), id(sort: Desc)], map: "conversations_activity_idx")
+  @@map("conversations")
+}
+
+model ConversationMember {
+  id               String           @id @default(uuid()) @db.Uuid
+  conversationId   String           @map("conversation_id") @db.Uuid
+  userId           String           @map("user_id") @db.Uuid
+  role             ConversationRole @default(MEMBER)
+  lastReadSequence BigInt           @default(0) @map("last_read_sequence")
+  joinedAt         DateTime         @default(now()) @map("joined_at") @db.Timestamptz(3)
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Restrict)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@unique([conversationId, userId], map: "conversation_members_conversation_id_user_id_key")
+  @@index([userId, conversationId], map: "conversation_members_user_id_conversation_id_idx")
+  @@map("conversation_members")
+}
+
+model Message {
+  id              String      @id @default(uuid()) @db.Uuid
+  conversationId  String      @map("conversation_id") @db.Uuid
+  senderId        String      @map("sender_id") @db.Uuid
+  clientMessageId String      @map("client_message_id") @db.Uuid
+  sequence        BigInt
+  type            MessageType @default(TEXT)
+  content         String?     @db.Text
+  createdAt       DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Restrict)
+  sender       User         @relation(fields: [senderId], references: [id], onDelete: Restrict)
+
+  @@unique([conversationId, sequence], map: "messages_conversation_id_sequence_key")
+  @@unique([conversationId, senderId, clientMessageId], map: "messages_conversation_id_sender_id_client_message_id_key")
+  @@map("messages")
 }
