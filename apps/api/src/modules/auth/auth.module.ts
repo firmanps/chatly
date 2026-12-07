@@ -15,6 +15,8 @@ import { SessionService } from './services/session.service';
 import { GoogleAuthService } from './services/google-auth.service';
 import { GoogleOidcService } from './services/google-oidc.service';
 import { AccessTokenStrategy } from './strategies/access-token.strategy';
+import { AuthRateLimitService } from './services/auth-rate-limit.service';
+import { PasswordRecoveryService } from './services/password-recovery.service';
 
 @Module({
   imports: [
@@ -28,6 +30,8 @@ import { AccessTokenStrategy } from './strategies/access-token.strategy';
   controllers: [AuthController, GoogleAuthController],
   providers: [
     AuthService,
+    AuthRateLimitService,
+    PasswordRecoveryService,
     GoogleAuthService,
     GoogleOidcService,
     OtpService,

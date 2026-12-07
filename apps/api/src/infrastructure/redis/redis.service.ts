@@ -17,6 +17,7 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
       lazyConnect: true,
       maxRetriesPerRequest: 3,
       connectTimeout: 5000,
+      commandTimeout: 5000,
       enableOfflineQueue: false,
     });
 
@@ -24,8 +25,8 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
       this.logger.log('Redis connected successfully');
     });
 
-    this.redis.on('error', (error: Error) => {
-      this.logger.error(`Redis error: ${error.message}`);
+    this.redis.on('error', () => {
+      this.logger.error('Redis connection error');
     });
 
     this.redis.on('reconnecting', () => {
@@ -34,7 +35,20 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
   }
 
   async onModuleInit(): Promise<void> {
-    await this.redis.connect();
+    try {
+      await this.redis.connect();
+      if (this.configService.get('NODE_ENV') === 'production') {
+        const memory = await this.redis.info('memory');
+        if (!/^maxmemory_policy:noeviction\r?$/m.test(memory)) {
+          throw new Error('Redis must use the noeviction policy');
+        }
+      }
+    } catch {
+      this.redis.disconnect();
+      throw new Error(
+        'Redis initialization failed; check connectivity and the noeviction policy',
+      );
+    }
   }
 
   async onModuleDestroy(): Promise<void> {

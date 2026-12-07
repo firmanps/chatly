@@ -42,7 +42,10 @@ export class SessionService {
     }
   }
 
-  async create(userId: string): Promise<SessionTokens> {
+  async create(
+    userId: string,
+    verifiedPasswordHash?: string,
+  ): Promise<SessionTokens> {
     const sessionId = randomUUID();
     const issuedAt = Math.floor(Date.now() / 1000);
     const tokens = this.issueTokens(
@@ -52,15 +55,27 @@ export class SessionService {
       issuedAt + this.refreshTtl,
     );
 
-    await this.prisma.sessions.create({
-      data: {
-        id: sessionId,
-        userId,
-        refreshTokenHash: this.hashRefreshToken(tokens.refreshToken),
-        expiresAt: tokens.refreshExpiresAt,
-      },
-      select: { id: true },
-    });
+    const data = {
+      id: sessionId,
+      userId,
+      refreshTokenHash: this.hashRefreshToken(tokens.refreshToken),
+      expiresAt: tokens.refreshExpiresAt,
+    };
+    if (verifiedPasswordHash === undefined) {
+      await this.prisma.sessions.create({ data, select: { id: true } });
+    } else {
+      await this.prisma.$transaction(async (tx) => {
+        // The shared row lock serializes local session creation with a password reset.
+        const users = await tx.$queryRaw<{ id: string }[]>`
+          SELECT id FROM users WHERE id = ${userId}::uuid
+            AND password = ${verifiedPasswordHash} AND email_verified_at IS NOT NULL
+          FOR SHARE
+        `;
+        if (!users.length)
+          throw new UnauthorizedException('Invalid email or password');
+        await tx.sessions.create({ data, select: { id: true } });
+      });
+    }
 
     return tokens;
   }

@@ -6,6 +6,7 @@ import { RedisModule } from './infrastructure/redis/redis.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { QueueModule } from './infrastructure/queue/queue.module';
 import { MailModule } from './modules/mail/mail.module';
+import { HealthController } from './infrastructure/health.controller';
 
 @Module({
   imports: [
@@ -19,7 +20,7 @@ import { MailModule } from './modules/mail/mail.module';
     QueueModule,
     MailModule,
   ],
-  controllers: [],
+  controllers: [HealthController],
   providers: [],
 })
 export class AppModule {}

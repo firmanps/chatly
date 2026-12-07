@@ -25,6 +25,7 @@ import { VerificationJob } from './interfaces/verification-jobs.interface';
 import { OtpService } from './services/otp.service';
 import { PendingRegistrationService } from './services/pending-registration.service';
 import { SessionService } from './services/session.service';
+import { AuthRateLimitService } from './services/auth-rate-limit.service';
 
 @Injectable()
 export class AuthService implements OnModuleInit {
@@ -36,6 +37,7 @@ export class AuthService implements OnModuleInit {
     private readonly pendingRegistrationService: PendingRegistrationService,
     private readonly otpService: OtpService,
     private readonly sessionService: SessionService,
+    private readonly rateLimit: AuthRateLimitService,
 
     @InjectQueue(AUTH_QUEUE)
     private readonly authQueue: Queue<VerificationJob>,
@@ -48,15 +50,19 @@ export class AuthService implements OnModuleInit {
   }
 
   async login(dto: LoginDto) {
-    const userId = await this.verifyLocalCredentials(dto);
+    const { id, password } = await this.localCredentials(dto);
     return {
       success: true,
       message: 'Login successful',
-      data: await this.sessionService.create(userId),
+      data: await this.sessionService.create(id, password),
     };
   }
 
   async verifyLocalCredentials(dto: LoginDto): Promise<string> {
+    return (await this.localCredentials(dto)).id;
+  }
+
+  private async localCredentials(dto: LoginDto) {
     const user = await this.prisma.user.findUnique({
       where: { email: dto.email.trim().toLowerCase() },
       select: { id: true, password: true, emailVerifiedAt: true },
@@ -73,7 +79,7 @@ export class AuthService implements OnModuleInit {
       throw new ForbiddenException('Email is not verified');
     }
 
-    return user.id;
+    return { id: user.id, password: user.password };
   }
 
   async register(dto: RegisterDto) {
@@ -102,10 +108,9 @@ export class AuthService implements OnModuleInit {
       password: passwordHash,
     });
 
-    await this.otpService.initializeDelivery(registrationId);
-
     // 4. Tambahkan job pengiriman OTP
     try {
+      await this.otpService.initializeDelivery(registrationId);
       await this.authQueue.add(
         AUTH_JOBS.SEND_VERIFICATION_OTP,
         { registrationId },
@@ -191,6 +196,8 @@ export class AuthService implements OnModuleInit {
     if (!registration) {
       throw new GoneException('Registration expired. Please register again');
     }
+
+    await this.rateLimit.check('verify-email', undefined, registration.email);
 
     // 2. Validasi OTP
     const isValid = await this.otpService.verify(registrationId, otp);

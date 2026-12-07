@@ -19,6 +19,8 @@ import { RedisService } from '../src/infrastructure/redis/redis.service';
 import { AUTH_QUEUE } from '../src/modules/auth/auth.constants';
 import { VerificationJob } from '../src/modules/auth/interfaces/verification-jobs.interface';
 import { OtpService } from '../src/modules/auth/services/otp.service';
+import { PasswordRecoveryService } from '../src/modules/auth/services/password-recovery.service';
+import { SessionService } from '../src/modules/auth/services/session.service';
 import { EmailDeliveryService } from '../src/modules/mail/services/email-delivery.service';
 
 void describe('Registration and local login (e2e)', () => {
@@ -30,9 +32,17 @@ void describe('Registration and local login (e2e)', () => {
   let otpService: OtpService;
   let jwt: JwtService;
   const deliveries = new Map<string, string>();
+  const resetDeliveries = new Map<string, string>();
   const accessSecret = 'chatly-test-access-secret-32-bytes-minimum';
   const refreshSecret = 'chatly-test-refresh-secret-32-bytes-minimum';
   const frontendOrigin = 'http://localhost:3000';
+
+  function captureDelivery(to: string, html: string, key: string) {
+    const otp = html.match(/\b\d{6}\b/)?.[0];
+    if (!otp) throw new Error('Verification email did not contain an OTP');
+    if (key.startsWith('auth/password-reset/')) resetDeliveries.set(to, otp);
+    else deliveries.set(key, otp);
+  }
 
   before(
     async () => {
@@ -48,6 +58,9 @@ void describe('Registration and local login (e2e)', () => {
         NODE_ENV: 'test',
         DATABASE_URL: process.env.AUTH_E2E_DATABASE_URL,
         REDIS_URL: process.env.AUTH_E2E_REDIS_URL,
+        DB_POOL_MAX: '5',
+        DB_POOL_IDLE_TIMEOUT: '30000',
+        DB_POOL_CONNECTION_TIMEOUT: '5000',
         OTP_SECRET: 'registration-e2e-only',
         OTP_EXPIRES_IN: '300',
         OTP_MAX_ATTEMPTS: '5',
@@ -67,11 +80,8 @@ void describe('Registration and local login (e2e)', () => {
       const module = await Test.createTestingModule({ imports: [AppModule] })
         .overrideProvider(EmailDeliveryService)
         .useValue({
-          send: (_to: string, _subject: string, html: string, key: string) => {
-            const otp = html.match(/\b\d{6}\b/)?.[0];
-            if (!otp)
-              throw new Error('Verification email did not contain an OTP');
-            deliveries.set(key, otp);
+          send: (to: string, _subject: string, html: string, key: string) => {
+            captureDelivery(to, html, key);
           },
         })
         .compile();
@@ -115,6 +125,16 @@ void describe('Registration and local login (e2e)', () => {
     request(server).post('/auth/verify-email').send({ registrationId, otp });
   const resend = (registrationId: string) =>
     request(server).post('/auth/resend-otp').send({ registrationId });
+  const forgot = (email: string) =>
+    request(server).post('/auth/forgot-password').send({ email });
+  const reset = (
+    email: string,
+    code: string,
+    newPassword = 'NewPassword123!',
+  ) =>
+    request(server)
+      .post('/auth/reset-password')
+      .send({ email, code, newPassword });
   const clearCooldown = (id: string) => redis.del(`auth:otp:cooldown:${id}`);
   const otpKey = (id: string) => `auth:otp:register:${id}`;
 
@@ -170,6 +190,133 @@ void describe('Registration and local login (e2e)', () => {
     await verify(account.id, await deliveredOtp(account.id)).expect(200);
     return account;
   }
+
+  async function resetCode(email: string) {
+    resetDeliveries.delete(email);
+    const response = await forgot(email).expect(202);
+    for (let attempt = 0; attempt < 200; attempt++) {
+      const code = resetDeliveries.get(email);
+      if (code) return { code, response };
+      await new Promise<void>((resolve) => setTimeout(resolve, 25));
+    }
+    throw new Error('Reset code not delivered to the test provider');
+  }
+
+  void it('returns a generic response and resets a password exactly once while revoking every session', async () => {
+    const { id, email } = await verifiedAccount();
+    const original = await prisma.user.findUniqueOrThrow({ where: { id } });
+    const first = await newSession(email);
+    const second = await newSession(email);
+    const { code, response } = await resetCode(email);
+    const unknown = await forgot(newEmail()).expect(202);
+    const oauthOnly = await prisma.user.create({
+      data: {
+        email: newEmail(),
+        name: 'OAuth only',
+        emailVerifiedAt: new Date(),
+      },
+    });
+    const google = await forgot(oauthOnly.email).expect(202);
+    assert.deepEqual(response.body, unknown.body);
+    assert.deepEqual(response.body, google.body);
+
+    const record = await prisma.passwordReset.findUniqueOrThrow({
+      where: { userId: id },
+    });
+    assert.match(record.codeHash, /^[a-f0-9]{64}$/);
+    const parallel = await Promise.all([
+      reset(email, code),
+      reset(email, code),
+    ]);
+    assert.deepEqual(parallel.map(({ status }) => status).sort(), [200, 400]);
+    await reset(email, code).expect(400);
+    await me(first.access).expect(401);
+    await me(second.access).expect(401);
+    await refresh(first.refresh).expect(401);
+    await refresh(second.refresh).expect(401);
+    await login(email).expect(401);
+    await login(email, 'NewPassword123!').expect(200);
+    assert.ok(original.password);
+    assert.ok(app);
+    await assert.rejects(
+      app.get(SessionService).create(id, original.password),
+      /Invalid email or password/,
+    );
+  });
+
+  void it('expires codes, limits attempts across requests, and does not retry an obsolete code', async () => {
+    const { id, email } = await verifiedAccount();
+    const first = await resetCode(email);
+    const record = await prisma.passwordReset.findUniqueOrThrow({
+      where: { userId: id },
+    });
+    const wrong = first.code === '000000' ? '000001' : '000000';
+    for (let attempt = 0; attempt < 5; attempt++)
+      await reset(email, wrong).expect(400);
+    await reset(email, first.code).expect(400);
+    const second = await resetCode(email);
+    assert.ok(app);
+    resetDeliveries.delete(email);
+    await app
+      .get(PasswordRecoveryService)
+      .sendCode(email, record.requestId, record.requestedAt.getTime());
+    assert.equal(resetDeliveries.has(email), false);
+    await prisma.passwordReset.update({
+      where: { userId: id },
+      data: { expiresAt: new Date(0) },
+    });
+    await reset(email, second.code).expect(400);
+    const third = await resetCode(email);
+    await forgot(email.toUpperCase()).expect(429);
+    await reset(email, third.code).expect(200);
+    for (let attempt = 0; attempt < 2; attempt++)
+      await reset(email, third.code).expect(400);
+    await reset(email, third.code).expect(429);
+  });
+
+  void it('reports liveness and readiness without dependency details', async () => {
+    await request(server).get('/health/live').expect(200, { success: true });
+    await request(server).get('/health/ready').expect(200, { success: true });
+    assert.ok(app);
+    mock.method(app.get(RedisService), 'ping', async () =>
+      Promise.reject(new Error('secret connection URI')),
+    );
+    const failed = await request(server).get('/health/ready').expect(503);
+    assert.doesNotMatch(failed.text, /secret connection URI/);
+    await request(server).get('/health/live').expect(200);
+  });
+
+  void it('retries reset email with the same code and keeps enqueue errors generic', async () => {
+    const { email } = await verifiedAccount();
+    assert.ok(app);
+    const provider = app.get<EmailDeliveryService>(EmailDeliveryService);
+    const attempts: Array<{ html: string; key: string }> = [];
+    mock.method(
+      provider,
+      'send',
+      (to: string, _subject: string, html: string, key: string) => {
+        if (to === email && key.startsWith('auth/password-reset/')) {
+          attempts.push({ html, key });
+          if (attempts.length === 1)
+            return Promise.reject(new Error('private provider detail'));
+        }
+        captureDelivery(to, html, key);
+        return Promise.resolve();
+      },
+    );
+
+    const { code } = await resetCode(email);
+    assert.equal(attempts.length, 2);
+    assert.deepEqual(attempts[0], attempts[1]);
+    await reset(email, code).expect(200);
+
+    mock.method(queue, 'add', () =>
+      Promise.reject(new Error('private queue credentials')),
+    );
+    const known = await forgot(email).expect(503);
+    const unknown = await forgot(newEmail()).expect(503);
+    assert.doesNotMatch(known.text + unknown.text, /private|credentials/);
+  });
 
   void it('validates email and name length, queues OTP, then persists a verified user', async () => {
     await request(server)

@@ -4,8 +4,10 @@ import { ACCESS_COOKIE, REFRESH_COOKIE } from '../modules/auth/auth-cookies';
 
 export function setupSwagger(app: INestApplication): void {
   const config = new DocumentBuilder()
-    .setTitle('Application REST API')
-    .setDescription('REST API Documentation')
+    .setTitle('Chatly API')
+    .setDescription(
+      'Account registration, authentication, password recovery, and service health',
+    )
     .setVersion('1.0.0')
     .addCookieAuth(ACCESS_COOKIE, { type: 'apiKey' }, ACCESS_COOKIE)
     .addCookieAuth(REFRESH_COOKIE, { type: 'apiKey' }, REFRESH_COOKIE)

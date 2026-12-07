@@ -1,5 +1,5 @@
 import { Logger } from '@nestjs/common';
-import { Processor, WorkerHost } from '@nestjs/bullmq';
+import { OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
 import { Job, UnrecoverableError } from 'bullmq';
 import { MAIL_QUEUE, MAIL_JOBS } from '../mail.constants';
 import { MailJob } from '../interfaces/mail-job.interface';
@@ -25,5 +25,23 @@ export class MailProcessor extends WorkerHost {
     await this.emailDeliveryService.send(to, subject, html, `mail/${job.id}`);
 
     this.logger.log(`Email job ${job.id} completed`);
+  }
+
+  @OnWorkerEvent('error')
+  onError() {
+    this.logger.error('Mail worker connection or processing error');
+  }
+
+  @OnWorkerEvent('failed')
+  onFailed(job: Job | undefined, error: Error) {
+    if (
+      !job ||
+      error instanceof UnrecoverableError ||
+      job.attemptsMade >= (job.opts.attempts ?? 1)
+    ) {
+      this.logger.error('Mail job failed permanently');
+    } else {
+      this.logger.warn('Mail job failed and will retry');
+    }
   }
 }
