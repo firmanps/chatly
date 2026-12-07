@@ -40,7 +40,6 @@ model PasswordReset {
 
 enum OAuthProvider {
   GOOGLE
-  FACEBOOK
 }
 
 model OAuthAccounts {
