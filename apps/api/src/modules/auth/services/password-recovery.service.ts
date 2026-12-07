@@ -38,7 +38,7 @@ export class PasswordRecoveryService {
     try {
       await this.queue.add(
         AUTH_JOBS.SEND_PASSWORD_RESET,
-        { email },
+        { email: email.trim().toLowerCase() },
         { jobId: randomUUID() },
       );
     } catch {
@@ -49,7 +49,8 @@ export class PasswordRecoveryService {
     return accepted;
   }
 
-  async sendCode(email: string, requestId: string, timestamp: number) {
+  async sendCode(address: string, requestId: string, timestamp: number) {
+    const email = address.trim().toLowerCase();
     const requestedAt = new Date(timestamp);
     const expiresAt = new Date(timestamp + codeTtlMs);
     if (expiresAt.getTime() <= Date.now()) return;
@@ -103,7 +104,8 @@ export class PasswordRecoveryService {
     );
   }
 
-  async reset({ email, code, newPassword }: ResetPasswordDto) {
+  async reset({ email: address, code, newPassword }: ResetPasswordDto) {
+    const email = address.trim().toLowerCase();
     const active = await this.prisma.passwordReset.findFirst({
       where: {
         consumedAt: null,

@@ -53,7 +53,12 @@ export class GoogleAuthController {
   @Header('Referrer-Policy', 'no-referrer')
   @ApiOperation({ summary: 'Start Google login in the browser' })
   @ApiResponse({ status: 302, description: 'Redirect to Google' })
-  async login(@Res() response: Response) {
+  @ApiResponse({
+    status: 429,
+    description: 'Google login request limit reached',
+  })
+  async login(@Req() request: Request, @Res() response: Response) {
+    await this.rateLimit.checkGoogleStart(request.ip);
     const { url, browser } = await this.google.start();
     this.setFlowCookie(response, browser);
     response.redirect(url);

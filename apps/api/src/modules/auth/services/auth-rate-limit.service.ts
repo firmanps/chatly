@@ -53,7 +53,18 @@ export class AuthRateLimitService {
       keys.push(this.key(action, 'ip', ip));
       limits.push(ipLimit);
     }
+    await this.takeQuota(keys, limits, seconds);
+  }
 
+  async checkGoogleStart(ip: string | undefined) {
+    await this.takeQuota(
+      [this.key('google-start', 'ip', ip ?? 'unknown')],
+      [30],
+      300,
+    );
+  }
+
+  private async takeQuota(keys: string[], limits: number[], seconds: number) {
     let allowed: unknown;
     try {
       allowed = await this.redis

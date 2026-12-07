@@ -149,9 +149,9 @@ erDiagram
 | FR-10 | Logout all       | Cabut seluruh sesi milik user terautentikasi                                                                                          | Teruji E2E lokal  |
 | FR-11 | Google OAuth     | Validasi identitas Google, gunakan `sub` sebagai provider ID; buat/cari akun dan keluarkan token aplikasi                             | Diimplementasikan |
 | FR-12 | Account linking  | Hubungkan Google ke akun lokal dengan sesi aktif, konfirmasi password lokal, dan verifikasi identitas Google                          | Diimplementasikan |
-| FR-13 | Forgot password  | Kirim kode reset dengan batas request; response tidak membocorkan keberadaan akun                                                     | Belum             |
-| FR-14 | Reset password   | Validasi kode sekali pakai, hash password baru, cabut sesi sesuai kebijakan                                                           | Belum             |
-| FR-15 | Rate limiting    | Batasi request berdasarkan IP dan identitas relevan; HTTP 429 saat melampaui batas                                                    | Belum lengkap     |
+| FR-13 | Forgot password  | Kirim kode reset dengan batas request; response tidak membocorkan keberadaan akun                                                     | Diimplementasikan |
+| FR-14 | Reset password   | Validasi kode sekali pakai, hash password baru, cabut seluruh sesi secara atomik                                                       | Diimplementasikan |
+| FR-15 | Rate limiting    | Batasi request berdasarkan IP dan identitas relevan; HTTP 429 saat melampaui batas                                                    | Diimplementasikan |
 
 ## 6. Alur registrasi yang sudah dirancang
 
@@ -181,6 +181,7 @@ sequenceDiagram
 ```
 
 - Register menghasilkan `registrationId` dan belum memberikan JWT.
+- Email baru dan email yang sudah terdaftar sama-sama menerima HTTP 201 beserta ID percobaan registrasi baru. Untuk akun lama, worker mengirim petunjuk login ke pemilik email. Password akun lama tetap dikelola lewat alur reset.
 - Frontend mengarahkan pengguna ke `/verify-email`.
 - OTP bertipe string agar angka nol di awal tetap dipertahankan.
 - Verifikasi berhasil membuat user dengan ID registrasi dan `emailVerifiedAt` terisi.
@@ -205,7 +206,7 @@ OTP pada contoh implementasi terakhir memiliki batas waktu sejak job di-enqueue 
 
 | Method | Endpoint                | Status            | HTTP utama              |
 | ------ | ----------------------- | ----------------- | ----------------------- |
-| POST   | `/auth/register`        | Teruji E2E lokal  | 201, 400, 409, 503      |
+| POST   | `/auth/register`        | Teruji E2E lokal  | 201, 400, 429, 503      |
 | POST   | `/auth/verify-email`    | Teruji E2E lokal  | 200, 400, 409, 410      |
 | POST   | `/auth/resend-otp`      | Teruji E2E lokal  | 200, 409, 410, 429, 503 |
 | POST   | `/auth/login`           | Teruji E2E lokal  | 200, 400, 401, 403, 415 |
@@ -213,13 +214,11 @@ OTP pada contoh implementasi terakhir memiliki batas waktu sejak job di-enqueue 
 | GET    | `/auth/me`              | Teruji E2E lokal  | 200, 401                |
 | POST   | `/auth/logout`          | Teruji E2E lokal  | 200, 401, 403           |
 | POST   | `/auth/logout-all`      | Teruji E2E lokal  | 200, 401, 403           |
-| GET    | `/auth/google`          | Diimplementasikan | 302, 503                |
+| GET    | `/auth/google`          | Diimplementasikan | 302, 429, 503           |
 | GET    | `/auth/google/callback` | Diimplementasikan | 302, 401, 403, 409      |
 | POST   | `/auth/google/link`     | Diimplementasikan | 201, 400, 401, 403, 503 |
-| POST   | `/auth/forgot-password` | Belum             | 200/202, 429            |
-| POST   | `/auth/reset-password`  | Belum             | 200, 400, 429           |
-
-Status endpoint yang belum dibuat merupakan rancangan, bukan kontrak final.
+| POST   | `/auth/forgot-password` | Diimplementasikan | 202, 400, 415, 429, 503 |
+| POST   | `/auth/reset-password`  | Diimplementasikan | 200, 400, 415, 429, 503 |
 
 ### 8.1 Register request
 
@@ -232,7 +231,7 @@ Response rancangan:
 ```json
 {
   "success": true,
-  "message": "Registration pending email verification",
+  "message": "Check your email to continue",
   "data": {
     "registrationId": "550e8400-e29b-41d4-a716-446655440000",
     "email": "budi@example.com",
@@ -290,6 +289,15 @@ Field `code` yang stabil untuk kebutuhan frontend (misalnya `EMAIL_NOT_VERIFIED`
 - Callback memvalidasi state yang terikat pada cookie browser dan dikonsumsi sekali dari Redis (TTL 5 menit), PKCE S256, serta signature, audience, issuer, expiry, nonce, dan status verifikasi email dari ID token Google.
 - Identitas Google memakai `sub`. Untuk akun baru, API mengandalkan email Gmail atau Google Workspace yang terverifikasi. Pemilik alamat pihak ketiga dapat memverifikasi email lewat registrasi lokal terlebih dahulu.
 - Jika email sudah terdaftar, callback login mengembalikan `409`. Untuk linking, login dengan akun lokal, panggil `POST /auth/google/link` dengan cookie sesi, header `X-CSRF-Protection: 1`, dan body JSON `{"password":"..."}`. Navigasikan browser yang sama ke `data.authorizationUrl`. Callback memerlukan cookie akses yang sama serta sesi yang masih aktif, dan email Google harus cocok dengan email lokal. Linking mempertahankan sesi yang sedang dipakai.
+
+Pada `GET /auth/google`, API membatasi pembuatan state baru ke 30 permintaan per IP dalam 5 menit. Callback yang sudah memiliki state tetap dapat selesai saat kuota start habis.
+
+### 8.8 Password recovery
+
+- `POST /auth/forgot-password` menerima JSON `{"email":"budi@example.com"}`. API mengantrekan request secara asinkron dan memberi respons generik `202`. Worker hanya mengirim ke akun terverifikasi dengan password lokal. Kode dan password tidak dimasukkan ke antrean.
+- `POST /auth/reset-password` menerima JSON `{"email":"budi@example.com","code":"012345","newPassword":"PasswordBaru123!"}`. Kode enam digit berlaku sepuluh menit sejak request, maksimal lima percobaan salah, dan hanya dapat dipakai sekali. Password baru di-hash dengan Argon2id, dan perubahan password, konsumsi kode, serta pencabutan seluruh sesi terjadi dalam satu transaksi.
+- Rate limit recovery memakai Redis. Forgot dibatasi 3 request per email dan 20 per IP per jam. Reset dibatasi 10 percobaan per email dan 30 per IP per jam. Login, registrasi, verifikasi, resend, dan konfirmasi password untuk Google linking juga dibatasi. Pelanggaran mengembalikan `429`.
+- Persyaratan migrasi, Redis, health check, dan deployment ada di [README](../README.md).
 
 ## 9. Struktur folder target saat ini
 
@@ -438,14 +446,14 @@ Port 4000 adalah contoh; gunakan port backend aktual. Login mewajibkan `JWT_ACCE
 
 ### Phase 5 — Password recovery and security
 
-- [ ] Forgot password
-- [ ] Reset password dan revoke session
-- [ ] Rate limiting per IP/email/registrasi
-- [ ] Redaksi secret dan data autentikasi pada log
-- [ ] Hardening queue failure/retry dan Redis configuration
-- [ ] Automated unit, integration, E2E testing
-- [ ] Finalisasi Swagger dan README
-- [ ] CI dan deployment readiness
+- [x] Forgot password
+- [x] Reset password dan revoke session
+- [x] Rate limiting per IP/email/registrasi
+- [x] Redaksi secret dan data autentikasi pada log
+- [x] Hardening queue failure/retry dan Redis configuration
+- [x] Automated unit, integration, E2E testing
+- [x] Finalisasi Swagger dan README
+- [x] CI dan deployment readiness
 
 Tidak digunakan persentase progress karena bobot pekerjaan berbeda dan status source code belum diaudit.
 
@@ -455,11 +463,13 @@ E2E dijalankan pada PostgreSQL 16 dan Redis lokal dengan `noeviction`, worker Bu
 
 E2E Fase 4 mencakup pembuatan akun Google-only, login ulang berdasarkan `sub`, cookie sesi dan refresh, penolakan state yang salah atau dipakai ulang, nonce yang salah, dan account linking eksplisit. Pertukaran code serta verifikasi signature Google disimulasikan dalam pengujian. Uji browser melalui Google masih terbuka.
 
+E2E Phase 5 mencakup respons generik untuk email yang tidak memenuhi syarat, konsumsi kode sekali pakai saat reset paralel, kedaluwarsa, pembatasan percobaan, revokasi access dan refresh token, kompatibilitas login dengan password baru, retry email dengan kode yang sama, serta health check saat dependensi gagal. Jalankan unit test dengan `pnpm --filter api test --runInBand`.
+
 | Test | Skenario                                         | Expected                                                | Aktual                                                          |
 | ---- | ------------------------------------------------ | ------------------------------------------------------- | --------------------------------------------------------------- |
 | T01  | Register dengan data valid                       | 201; pending Redis; belum ada user DB                   | Lulus E2E                                                       |
 | T02  | Email format salah                               | 400                                                     | Lulus E2E                                                       |
-| T03  | Email sudah terdaftar                            | 409                                                     | Lulus E2E                                                       |
+| T03  | Email sudah terdaftar                            | 201 generik, ID baru dan petunjuk login lewat email      | Lulus E2E                                                       |
 | T04  | Worker memproses job                             | Email OTP diterima; hash tersedia                       | Lulus E2E; inbox nyata belum diuji                              |
 | T05  | OTP valid                                        | 200; satu user terverifikasi                            | Lulus E2E                                                       |
 | T06  | OTP salah                                        | 400; attempts bertambah                                 | Lulus E2E                                                       |
@@ -566,4 +576,4 @@ Fitur dianggap selesai apabila implementasi ada di repository, lint/build berhas
 
 ---
 
-**Checkpoint untuk sesi pengembangan berikutnya:** Uji login dan linking di browser melalui Google sebelum melanjutkan ke password recovery.
+**Checkpoint untuk deployment:** Terapkan migrasi password recovery dan verifikasi rekam jejak delivery Resend pada lingkungan target.

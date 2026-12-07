@@ -41,6 +41,15 @@ describe('AuthRateLimitService', () => {
     expect(first.slice(2, 4).join(' ')).not.toMatch(/example\.com|192\.0\.2/);
   });
 
+  it('counts Google starts per IP before creating OAuth state', async () => {
+    await limiter.checkGoogleStart('192.0.2.1');
+    await limiter.checkGoogleStart('192.0.2.2');
+    const [first, second] = evalScript.mock.calls;
+    expect(first[1]).toBe(1);
+    expect(first[2]).not.toBe(second[2]);
+    expect(first.slice(3)).toEqual([300, 30]);
+  });
+
   it('blocks requests over the limit and fails closed on Redis errors', async () => {
     evalScript
       .mockResolvedValueOnce(0)

@@ -221,10 +221,8 @@ export class AuthController {
   @Post('register')
   @ApiOperation({ summary: 'Register new user' })
   @ApiCreatedResponse({
-    description: 'Registration pending email verification',
-  })
-  @ApiConflictResponse({
-    description: 'Email already registered',
+    description:
+      'Check your email to continue. Same response for existing accounts.',
   })
   @ApiBadRequestResponse({
     description: 'Invalid request data',

@@ -80,6 +80,15 @@ export class AuthProcessor extends WorkerHost {
     }
 
     // 3. Kirim email verifikasi
+    if (registration.existingAccount) {
+      await this.emailDeliveryService.send(
+        registration.email,
+        'Your Chatly account',
+        '<p>This email is already registered. Use your usual sign-in method, or request a password reset if you use a local password.</p>',
+        `auth/account-notice/${job.id}`,
+      );
+      return;
+    }
     await this.emailDeliveryService.send(
       registration.email,
       'Verify your email',
