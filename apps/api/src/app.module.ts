@@ -8,6 +8,7 @@ import { QueueModule } from './infrastructure/queue/queue.module';
 import { MailModule } from './modules/mail/mail.module';
 import { HealthController } from './infrastructure/health.controller';
 import { UsersModule } from './modules/users/users.module';
+import { ConversationsModule } from './modules/conversations/conversations.module';
 
 @Module({
   imports: [
@@ -19,6 +20,7 @@ import { UsersModule } from './modules/users/users.module';
     RedisModule,
     AuthModule,
     UsersModule,
+    ConversationsModule,
     QueueModule,
     MailModule,
   ],

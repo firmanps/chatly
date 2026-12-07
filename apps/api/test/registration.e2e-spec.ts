@@ -121,6 +121,12 @@ void describe('Registration and local login (e2e)', () => {
     request(server).post('/auth/login').send({ email, password: candidate });
   const me = (access: string) =>
     request(server).get('/auth/me').set('Cookie', `accessToken=${access}`);
+  const createDirect = (access: string, recipientId: string) =>
+    request(server)
+      .post('/conversations/direct')
+      .set('X-CSRF-Protection', '1')
+      .set('Cookie', `accessToken=${access}`)
+      .send({ recipientId });
   const refresh = (token: string) =>
     request(server)
       .post('/auth/refresh')
@@ -761,6 +767,99 @@ void describe('Registration and local login (e2e)', () => {
       .expect(200);
     const publicData = publicProfile.body as { data: Record<string, unknown> };
     assert.deepEqual(Object.keys(publicData.data).sort(), [
+      'avatar',
+      'id',
+      'name',
+    ]);
+  });
+
+  void it('creates one direct pair concurrently and enforces conversation membership', async () => {
+    const first = await verifiedAccount();
+    const second = await verifiedAccount();
+    const third = await verifiedAccount();
+    const outsider = await verifiedAccount();
+    const firstSession = await newSession(first.email);
+    const secondSession = await newSession(second.email);
+    const thirdSession = await newSession(third.email);
+    const outsiderSession = await newSession(outsider.email);
+
+    await request(server).get('/conversations').expect(401);
+    await createDirect(firstSession.access, first.id).expect(400);
+    await createDirect(firstSession.access, randomUUID()).expect(404);
+    await request(server)
+      .post('/conversations/direct')
+      .set('Cookie', `accessToken=${firstSession.access}`)
+      .send({ recipientId: second.id })
+      .expect(403);
+
+    const concurrent = await Promise.all([
+      createDirect(firstSession.access, second.id),
+      createDirect(secondSession.access, first.id),
+    ]);
+    assert.ok(
+      concurrent.every(({ status }) => status === 200 || status === 201),
+    );
+    const conversationIds = concurrent.map(
+      ({ body }) => (body as { data: { id: string } }).data.id,
+    );
+    assert.equal(conversationIds[0], conversationIds[1]);
+    assert.equal(
+      concurrent.filter(
+        ({ body }) => (body as { data: { created: boolean } }).data.created,
+      ).length,
+      1,
+    );
+
+    const firstConversation = await prisma.conversation.findUniqueOrThrow({
+      where: {
+        directKey: [first.id.toLowerCase(), second.id.toLowerCase()]
+          .sort()
+          .join(':'),
+      },
+      include: { members: true },
+    });
+    assert.equal(firstConversation.members.length, 2);
+
+    const thirdConversation = await Promise.all([
+      createDirect(firstSession.access, third.id),
+      createDirect(thirdSession.access, first.id),
+    ]);
+    assert.equal(
+      (thirdConversation[0].body as { data: { id: string } }).data.id,
+      (thirdConversation[1].body as { data: { id: string } }).data.id,
+    );
+
+    const firstList = await request(server)
+      .get('/conversations')
+      .set('Cookie', `accessToken=${firstSession.access}`)
+      .expect(200);
+    const firstListData = firstList.body as {
+      data: {
+        items: Array<{ id: string; participants: Array<{ id: string }> }>;
+      };
+    };
+    assert.equal(firstListData.data.items.length, 2);
+    assert.ok(
+      firstListData.data.items.every(
+        ({ participants }) =>
+          participants.length === 1 && participants[0].id !== first.id,
+      ),
+    );
+
+    await request(server)
+      .get(`/conversations/${conversationIds[0]}`)
+      .set('Cookie', `accessToken=${outsiderSession.access}`)
+      .expect(404);
+    const detail = await request(server)
+      .get(`/conversations/${conversationIds[0]}`)
+      .set('Cookie', `accessToken=${firstSession.access}`)
+      .expect(200);
+    const detailData = detail.body as {
+      data: { id: string; participants: Array<Record<string, unknown>> };
+    };
+    assert.equal(detailData.data.id, conversationIds[0]);
+    assert.equal(detailData.data.participants.length, 1);
+    assert.deepEqual(Object.keys(detailData.data.participants[0]).sort(), [
       'avatar',
       'id',
       'name',
