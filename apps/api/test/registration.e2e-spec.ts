@@ -695,6 +695,78 @@ void describe('Registration and local login (e2e)', () => {
     await me(expired).expect(401);
   });
 
+  void it('protects user routes and limits profile writes to the authenticated user', async () => {
+    const owner = await verifiedAccount();
+    const searchTerm = randomUUID().replace(/-/g, '').slice(0, 8);
+    const other = await register(`User${searchTerm}`);
+    await verify(other.id, await deliveredOtp(other.id)).expect(200);
+    const { access } = await newSession(owner.email);
+    const cookie = `accessToken=${access}`;
+    const updatedName = `User${searchTerm} Owner`;
+
+    await request(server).get('/users/search?q=nama').expect(401);
+    await request(server).get(`/users/${other.id}`).expect(401);
+    await request(server)
+      .patch('/users/me')
+      .set('Cookie', cookie)
+      .send({ name: 'Updated Name' })
+      .expect(403);
+
+    const updated = await request(server)
+      .patch('/users/me')
+      .set('Cookie', cookie)
+      .set('X-CSRF-Protection', '1')
+      .send({ name: `  ${updatedName}  ` })
+      .expect(200)
+      .expect('Cache-Control', 'no-store');
+    const profile = updated.body as {
+      data: Record<string, unknown>;
+    };
+    assert.deepEqual(Object.keys(profile.data).sort(), [
+      'avatar',
+      'id',
+      'name',
+    ]);
+    assert.equal(profile.data.id, owner.id);
+    assert.equal(profile.data.name, updatedName);
+
+    await request(server)
+      .patch('/users/me')
+      .set('Cookie', cookie)
+      .set('X-CSRF-Protection', '1')
+      .send({ name: 'Forbidden Change', email: 'other@example.com' })
+      .expect(400);
+
+    const search = await request(server)
+      .get('/users/search')
+      .query({ q: searchTerm })
+      .set('Cookie', cookie)
+      .expect(200);
+    const searchData = search.body as {
+      data: { items: Array<Record<string, unknown>> };
+    };
+    assert.deepEqual(
+      searchData.data.items.map((item) => item.id),
+      [other.id],
+    );
+    assert.deepEqual(Object.keys(searchData.data.items[0]).sort(), [
+      'avatar',
+      'id',
+      'name',
+    ]);
+
+    const publicProfile = await request(server)
+      .get(`/users/${other.id}`)
+      .set('Cookie', cookie)
+      .expect(200);
+    const publicData = publicProfile.body as { data: Record<string, unknown> };
+    assert.deepEqual(Object.keys(publicData.data).sort(), [
+      'avatar',
+      'id',
+      'name',
+    ]);
+  });
+
   void it('rotates the refresh token, keeps the original expiry, and revokes on reuse', async () => {
     const { email } = await verifiedAccount();
     const original = await newSession(email);

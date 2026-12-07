@@ -6,7 +6,7 @@ export function setupSwagger(app: INestApplication): void {
   const config = new DocumentBuilder()
     .setTitle('Chatly API')
     .setDescription(
-      'Account registration, authentication, password recovery, and service health',
+      'Account registration, authentication, password recovery, user profiles, discovery, and service health',
     )
     .setVersion('1.0.0')
     .addCookieAuth(ACCESS_COOKIE, { type: 'apiKey' }, ACCESS_COOKIE)

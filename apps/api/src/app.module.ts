@@ -7,6 +7,7 @@ import { AuthModule } from './modules/auth/auth.module';
 import { QueueModule } from './infrastructure/queue/queue.module';
 import { MailModule } from './modules/mail/mail.module';
 import { HealthController } from './infrastructure/health.controller';
+import { UsersModule } from './modules/users/users.module';
 
 @Module({
   imports: [
@@ -17,6 +18,7 @@ import { HealthController } from './infrastructure/health.controller';
     PrismaModule,
     RedisModule,
     AuthModule,
+    UsersModule,
     QueueModule,
     MailModule,
   ],
