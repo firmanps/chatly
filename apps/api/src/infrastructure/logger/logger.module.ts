@@ -1,23 +1,15 @@
 import { Global, Module } from '@nestjs/common';
+import { ConfigModule, ConfigService } from '@nestjs/config';
 import { LoggerModule as PinoLoggerModule } from 'nestjs-pino';
+import { loggerConfig } from './logger.config';
 
 @Global()
 @Module({
   imports: [
-    PinoLoggerModule.forRoot({
-      pinoHttp: {
-        redact: [
-          'req.headers.cookie',
-          'req.headers.authorization',
-          'req.query',
-          'req.url',
-          'res.headers["set-cookie"]',
-          'res.headers.location',
-        ],
-        transport: {
-          target: 'pino-pretty',
-        },
-      },
+    PinoLoggerModule.forRootAsync({
+      imports: [ConfigModule],
+      inject: [ConfigService],
+      useFactory: loggerConfig,
     }),
   ],
   exports: [PinoLoggerModule],
