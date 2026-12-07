@@ -1,5 +1,9 @@
 import { getQueueToken } from '@nestjs/bullmq';
-import { INestApplication, ValidationPipe } from '@nestjs/common';
+import {
+  HttpException,
+  INestApplication,
+  ValidationPipe,
+} from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import * as argon2 from 'argon2';
@@ -20,6 +24,8 @@ import { AUTH_QUEUE } from '../src/modules/auth/auth.constants';
 import { VerificationJob } from '../src/modules/auth/interfaces/verification-jobs.interface';
 import { OtpService } from '../src/modules/auth/services/otp.service';
 import { PasswordRecoveryService } from '../src/modules/auth/services/password-recovery.service';
+import { AuthRateLimitService } from '../src/modules/auth/services/auth-rate-limit.service';
+import { GoogleAuthService } from '../src/modules/auth/services/google-auth.service';
 import { SessionService } from '../src/modules/auth/services/session.service';
 import { EmailDeliveryService } from '../src/modules/mail/services/email-delivery.service';
 
@@ -38,6 +44,10 @@ void describe('Registration and local login (e2e)', () => {
   const frontendOrigin = 'http://localhost:3000';
 
   function captureDelivery(to: string, html: string, key: string) {
+    if (key.startsWith('auth/account-notice/')) {
+      deliveries.set(key, html);
+      return;
+    }
     const otp = html.match(/\b\d{6}\b/)?.[0];
     if (!otp) throw new Error('Verification email did not contain an OTP');
     if (key.startsWith('auth/password-reset/')) resetDeliveries.set(to, otp);
@@ -138,8 +148,11 @@ void describe('Registration and local login (e2e)', () => {
   const clearCooldown = (id: string) => redis.del(`auth:otp:cooldown:${id}`);
   const otpKey = (id: string) => `auth:otp:register:${id}`;
 
-  async function deliveredOtp(jobId: string): Promise<string> {
-    const key = `auth/verification/${jobId}`;
+  async function deliveredOtp(
+    jobId: string,
+    prefix = 'auth/verification',
+  ): Promise<string> {
+    const key = `${prefix}/${jobId}`;
     for (let attempt = 0; attempt < 80; attempt++) {
       const otp = deliveries.get(key);
       if (otp) return otp;
@@ -191,9 +204,9 @@ void describe('Registration and local login (e2e)', () => {
     return account;
   }
 
-  async function resetCode(email: string) {
+  async function resetCode(email: string, submittedEmail = email) {
     resetDeliveries.delete(email);
-    const response = await forgot(email).expect(202);
+    const response = await forgot(submittedEmail).expect(202);
     for (let attempt = 0; attempt < 200; attempt++) {
       const code = resetDeliveries.get(email);
       if (code) return { code, response };
@@ -207,7 +220,8 @@ void describe('Registration and local login (e2e)', () => {
     const original = await prisma.user.findUniqueOrThrow({ where: { id } });
     const first = await newSession(email);
     const second = await newSession(email);
-    const { code, response } = await resetCode(email);
+    const submittedEmail = `  ${email.toUpperCase()}  `;
+    const { code, response } = await resetCode(email, submittedEmail);
     const unknown = await forgot(newEmail()).expect(202);
     const oauthOnly = await prisma.user.create({
       data: {
@@ -225,8 +239,8 @@ void describe('Registration and local login (e2e)', () => {
     });
     assert.match(record.codeHash, /^[a-f0-9]{64}$/);
     const parallel = await Promise.all([
-      reset(email, code),
-      reset(email, code),
+      reset(submittedEmail, code),
+      reset(submittedEmail, code),
     ]);
     assert.deepEqual(parallel.map(({ status }) => status).sort(), [200, 400]);
     await reset(email, code).expect(400);
@@ -343,10 +357,29 @@ void describe('Registration and local login (e2e)', () => {
     assert.ok(user?.emailVerifiedAt instanceof Date);
     assert.equal(await argon2.verify(user.password ?? '', password), true);
     assert.equal(await redis.exists(`auth:register:${id}`), 0);
-    await request(server)
+    const duplicate = await request(server)
       .post('/auth/register')
       .send({ name: 'Another User', email: email.toUpperCase(), password })
-      .expect(409);
+      .expect(201);
+    const { registrationId } = (
+      duplicate.body as { data: { registrationId: string } }
+    ).data;
+    assert.notEqual(registrationId, id);
+    assert.deepEqual(duplicate.body, {
+      success: true,
+      message: 'Check your email to continue',
+      data: { registrationId, email, requiresVerification: true },
+    });
+    assert.match(
+      await deliveredOtp(registrationId, 'auth/account-notice'),
+      /usual sign-in method/,
+    );
+    await resend(registrationId).expect(429);
+    await verify(registrationId, '000000').expect(400);
+    assert.deepEqual(
+      await prisma.user.findUniqueOrThrow({ where: { email } }),
+      user,
+    );
   });
 
   void it('limits incorrect attempts and rejects expired codes and registrations', async () => {
@@ -831,6 +864,20 @@ void describe('Registration and local login (e2e)', () => {
       cookie: `googleFlow=${readCookie(result, 'googleFlow').value}`,
     };
   };
+
+  void it('keeps an issued Google callback usable when new starts are throttled', async () => {
+    assert.ok(app);
+    const { authorization, cookie } = await beginGoogle();
+    const limiter = app.get(AuthRateLimitService);
+    mock.method(limiter, 'checkGoogleStart', () =>
+      Promise.reject(new HttpException('Too many requests', 429)),
+    );
+    const start = mock.method(app.get(GoogleAuthService), 'start');
+    await request(server).get('/auth/google').expect(429);
+    assert.equal(start.mock.callCount(), 0);
+    googleProvider(authorization, `${randomUUID()}@gmail.com`, randomUUID());
+    await googleCallback(authorization, cookie).expect(302);
+  });
 
   void it('creates Google-only users, issues app cookies and reuses identity by sub', async () => {
     const { authorization, cookie } = await beginGoogle();

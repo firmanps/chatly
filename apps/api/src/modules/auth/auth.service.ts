@@ -92,10 +92,6 @@ export class AuthService implements OnModuleInit {
       select: { id: true },
     });
 
-    if (existingUser) {
-      throw new ConflictException('Email already registered');
-    }
-
     // 2. Hash password
     const passwordHash = await argon2.hash(password, {
       type: argon2.argon2id,
@@ -106,6 +102,7 @@ export class AuthService implements OnModuleInit {
       name,
       email,
       password: passwordHash,
+      existingAccount: existingUser !== null,
     });
 
     // 4. Tambahkan job pengiriman OTP
@@ -135,7 +132,7 @@ export class AuthService implements OnModuleInit {
     // 5. Response ke frontend
     return {
       success: true,
-      message: 'Registration pending email verification',
+      message: 'Check your email to continue',
       data: {
         registrationId,
         email,
@@ -202,7 +199,7 @@ export class AuthService implements OnModuleInit {
     // 2. Validasi OTP
     const isValid = await this.otpService.verify(registrationId, otp);
 
-    if (!isValid) {
+    if (!isValid || registration.existingAccount) {
       throw new BadRequestException('Invalid or expired OTP');
     }
 
