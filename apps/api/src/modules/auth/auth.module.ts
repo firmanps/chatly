@@ -17,6 +17,7 @@ import { GoogleOidcService } from './services/google-oidc.service';
 import { AccessTokenStrategy } from './strategies/access-token.strategy';
 import { AuthRateLimitService } from './services/auth-rate-limit.service';
 import { PasswordRecoveryService } from './services/password-recovery.service';
+import { SessionRevocationNotifier } from './services/session-revocation.notifier';
 
 @Module({
   imports: [
@@ -37,9 +38,11 @@ import { PasswordRecoveryService } from './services/password-recovery.service';
     OtpService,
     PendingRegistrationService,
     SessionService,
+    SessionRevocationNotifier,
     AuthCookies,
     AccessTokenStrategy,
     AuthProcessor,
   ],
+  exports: [SessionService, SessionRevocationNotifier],
 })
 export class AuthModule {}

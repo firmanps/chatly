@@ -13,6 +13,7 @@ import { EmailDeliveryService } from '../../mail/services/email-delivery.service
 import { AUTH_JOBS, AUTH_QUEUE } from '../auth.constants';
 import type { ResetPasswordDto } from '../dto/password-recovery.dto';
 import type { PasswordResetJob } from '../interfaces/verification-jobs.interface';
+import { SessionRevocationNotifier } from './session-revocation.notifier';
 
 const codeTtlMs = 10 * 60 * 1000;
 const maxCodeAttempts = 5;
@@ -29,6 +30,7 @@ export class PasswordRecoveryService {
     private readonly prisma: PrismaService,
     private readonly delivery: EmailDeliveryService,
     @InjectQueue(AUTH_QUEUE) private readonly queue: Queue<PasswordResetJob>,
+    private readonly revocations: SessionRevocationNotifier,
     config: ConfigService,
   ) {
     this.secret = config.getOrThrow<string>('OTP_SECRET');
@@ -164,6 +166,7 @@ export class PasswordRecoveryService {
       });
       await tx.sessions.deleteMany({ where: { userId: active.userId } });
     });
+    this.revocations.revokeUser(active.userId);
     return { success: true, message: 'Password reset successful' };
   }
 

@@ -5,6 +5,7 @@ import { isUUID } from 'class-validator';
 import { createHash, randomUUID } from 'node:crypto';
 import { PrismaService } from '../../../infrastructure/prisma/prisma.service';
 import type { SessionTokens } from '../auth-cookies';
+import { SessionRevocationNotifier } from './session-revocation.notifier';
 
 const secondsPerUnit: Readonly<Record<string, number>> = {
   s: 1,
@@ -23,6 +24,7 @@ export class SessionService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly jwt: JwtService,
+    private readonly revocations: SessionRevocationNotifier,
     config: ConfigService,
   ) {
     this.accessSecret = config.getOrThrow<string>('JWT_ACCESS_SECRET');
@@ -126,34 +128,40 @@ export class SessionService {
     const previousHash = this.hashRefreshToken(refreshToken);
     const nextHash = this.hashRefreshToken(tokens.refreshToken);
 
-    const rotated = await this.prisma.$transaction(
+    const result = await this.prisma.$transaction(
       async (tx) => {
         const activeSession = this.activeSession(sessionId, userId, now);
         const { count } = await tx.sessions.updateMany({
           where: { ...activeSession, refreshTokenHash: previousHash },
           data: { refreshTokenHash: nextHash },
         });
-        if (count === 1) return true;
+        if (count === 1) return { rotated: true, revoked: false };
 
         // A validly signed token for an active session with a different hash was already rotated.
-        await tx.sessions.deleteMany({
+        const deleted = await tx.sessions.deleteMany({
           where: { ...activeSession, refreshTokenHash: { not: previousHash } },
         });
-        return false;
+        return { rotated: false, revoked: deleted.count > 0 };
       },
       { isolationLevel: 'ReadCommitted' },
     );
-    if (!rotated) throw new UnauthorizedException('Invalid or expired session');
+    if (result.revoked) this.revocations.revokeSession(sessionId);
+    if (!result.rotated)
+      throw new UnauthorizedException('Invalid or expired session');
 
     return tokens;
   }
 
   async revoke(sessionId: string, userId: string): Promise<void> {
-    await this.prisma.sessions.deleteMany({ where: { id: sessionId, userId } });
+    const result = await this.prisma.sessions.deleteMany({
+      where: { id: sessionId, userId },
+    });
+    if (result.count > 0) this.revocations.revokeSession(sessionId);
   }
 
   async revokeAll(userId: string): Promise<void> {
-    await this.prisma.sessions.deleteMany({ where: { userId } });
+    const result = await this.prisma.sessions.deleteMany({ where: { userId } });
+    if (result.count > 0) this.revocations.revokeUser(userId);
   }
 
   private issueTokens(

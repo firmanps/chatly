@@ -687,15 +687,19 @@ Phase 4 selesai pada 7 Desember 2026. Implementasi memakai transaksi PostgreSQL 
 
 ### Phase 5 — Real-time chat (P0)
 
-- [ ] Install package Socket.IO NestJS yang kompatibel dengan versi repository
-- [ ] ChatModule dan ChatGateway
-- [ ] WebSocket handshake authentication, expiry, disconnect/reconnect
-- [ ] User room dan authorized conversation rooms
-- [ ] `message:send`, ACK, `message:new`, `conversation:updated`
-- [ ] Broadcast setelah commit, duplicate handling, reconnect/resync
-- [ ] E2E test memakai socket.io-client (dua user, beberapa socket, nonmember)
-- [ ] Rate limiting, payload limits, redaksi logging, load-test baseline
-- [ ] P0 acceptance gate: private chat siap digunakan oleh client API
+- [x] Install package Socket.IO NestJS yang kompatibel dengan versi repository
+- [x] ChatModule dan ChatGateway
+- [x] WebSocket handshake authentication, expiry, disconnect/reconnect
+- [x] User room dan authorized conversation rooms
+- [x] `message:send`, ACK, `message:new`, `conversation:updated`
+- [x] Broadcast setelah commit, duplicate handling, reconnect/resync
+- [x] E2E test memakai socket.io-client (dua user, beberapa socket, nonmember)
+- [x] Rate limiting, payload limits, redaksi logging, load-test baseline
+- [x] P0 acceptance gate: private chat siap digunakan oleh client API
+
+Phase 5 selesai pada 7 Desember 2026. ChatGateway memakai autentikasi cookie access, verifikasi JWT dan sesi aktif, allowlist origin `FRONTEND_URL`, disconnect pada expiry dan pencabutan sesi, serta pemeriksaan sesi per event. Logout/reset password memutus socket terkait dalam proses API yang sama; distribusi pencabutan lintas instance dan Redis Socket.IO adapter tetap Phase 8. Batas awal: koneksi 20/IP/menit, join 60/user/menit, send 30/user/menit, dan payload Socket.IO maksimum 16 KiB. Gateway tidak mencatat payload atau token.
+
+Validasi akhir: 29/29 API E2E, 29/29 unit test (9 suite), build, TypeScript, ESLint, Prisma validate dan migration status lulus; production startup smoke 1/1 lulus. Uji beban smoke terisolasi pada satu instance mencatat 12 send paralel: total 128.2 ms, p50 95.9 ms, p95 126.8 ms. Ini baseline lokal, bukan target produksi. Frontend/API perlu konfigurasi `FRONTEND_URL` yang cocok dan deployment same-site dengan cookie access `SameSite=Lax`; koneksi ditolak jika origin hilang/tidak cocok. Cara koneksi dan contoh event dicatat di `docs/progress.txt`.
 
 ### Phase 6 — Messaging improvements (P1)
 
