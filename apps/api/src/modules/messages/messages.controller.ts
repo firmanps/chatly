@@ -35,10 +35,11 @@ import { ACCESS_COOKIE } from '../auth/auth-cookies';
 import { AccessTokenGuard } from '../auth/guards/access-token.guard';
 import { SessionCsrfGuard } from '../auth/guards/session-csrf.guard';
 import type { AccessPrincipal } from '../auth/services/session.service';
-import { ListMessagesDto } from './dto/list-messages.dto';
+import { ListMessagesDto, SearchMessagesDto } from './dto/list-messages.dto';
 import { EditMessageDto, SendMessageDto } from './dto/send-message.dto';
 import { MarkReadDto } from './dto/mark-read.dto';
 import { MessageEventsService } from './message-events.service';
+import { RedisRateLimitService } from '../../infrastructure/redis/redis-rate-limit.service';
 import { MessagesService } from './messages.service';
 
 type AuthenticatedRequest = Request & { user: AccessPrincipal };
@@ -57,7 +58,35 @@ export class MessagesController {
   constructor(
     private readonly messages: MessagesService,
     private readonly events: MessageEventsService,
+    private readonly rateLimit: RedisRateLimitService,
   ) {}
+
+  @Get('search')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    summary: 'Search visible text messages by literal substring',
+  })
+  async search(
+    @Req() request: AuthenticatedRequest,
+    @Param('conversationId', new ParseUUIDPipe()) conversationId: string,
+    @Query() dto: SearchMessagesDto,
+  ) {
+    await this.rateLimit.consume(
+      [`messages:search:${request.user.profile.id}`],
+      [60],
+      60,
+      'Search temporarily unavailable',
+    );
+    const data = await this.messages.listMessages(
+      conversationId,
+      request.user.profile.id,
+      dto.limit,
+      dto.before,
+      undefined,
+      dto.q,
+    );
+    return { success: true, data };
+  }
 
   @Post()
   @UseGuards(SessionCsrfGuard)

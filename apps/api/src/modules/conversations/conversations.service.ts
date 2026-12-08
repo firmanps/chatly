@@ -81,7 +81,7 @@ export interface ConversationView {
     id: string;
     senderId: string;
     sequence: string;
-    type: 'TEXT';
+    type: 'TEXT' | 'IMAGE';
     content: string | null;
     createdAt: Date;
     editedAt: Date | null;

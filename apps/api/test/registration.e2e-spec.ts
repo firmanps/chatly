@@ -12,7 +12,7 @@ import * as cookieParser from 'cookie-parser';
 import { OAuth2Client } from 'google-auth-library';
 import * as assert from 'node:assert/strict';
 import { Server } from 'node:http';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { after, afterEach, before, describe, it, mock } from 'node:test';
 import { io, type Socket } from 'socket.io-client';
 import * as request from 'supertest';
@@ -21,6 +21,12 @@ import { HttpExceptionFilter } from '../src/common/filters/http-exception.filter
 import { configureFrontendCors } from '../src/config/cors.config';
 import { PrismaService } from '../src/infrastructure/prisma/prisma.service';
 import { RedisService } from '../src/infrastructure/redis/redis.service';
+import { configureRedisSocketAdapter } from '../src/infrastructure/redis/redis-socket.adapter';
+import {
+  CloudinaryService,
+  type CloudAsset,
+} from '../src/infrastructure/storage/cloudinary.service';
+import { ImageStorageService } from '../src/infrastructure/storage/image-storage.service';
 import { AUTH_QUEUE } from '../src/modules/auth/auth.constants';
 import { VerificationJob } from '../src/modules/auth/interfaces/verification-jobs.interface';
 import { OtpService } from '../src/modules/auth/services/otp.service';
@@ -39,6 +45,10 @@ void describe('Registration and local login (e2e)', () => {
   let otpService: OtpService;
   let jwt: JwtService;
   const deliveries = new Map<string, string>();
+  const storedImages = new Map<
+    string,
+    { bytes: Buffer; restricted: boolean }
+  >();
   const resetDeliveries = new Map<string, string>();
   const accessSecret = 'chatly-test-access-secret-32-bytes-minimum';
   const refreshSecret = 'chatly-test-refresh-secret-32-bytes-minimum';
@@ -87,12 +97,32 @@ void describe('Registration and local login (e2e)', () => {
         JWT_ACCESS_EXPIRES_IN: '15m',
         JWT_REFRESH_EXPIRES_IN: '7d',
         FRONTEND_URL: frontendOrigin,
+        CHAT_REDIS_ADAPTER_ENABLED: 'true',
+        CHAT_REDIS_CHANNEL_PREFIX: `chatly:e2e:socket:${process.pid}`,
         GOOGLE_CLIENT_ID: 'chatly-e2e.apps.googleusercontent.com',
         GOOGLE_CLIENT_SECRET: 'chatly-e2e-only',
         GOOGLE_CALLBACK_URL: 'http://localhost:4002/auth/google/callback',
       });
 
       const module = await Test.createTestingModule({ imports: [AppModule] })
+        .overrideProvider(CloudinaryService)
+        .useValue({
+          upload: (asset: CloudAsset, bytes: Buffer) => {
+            storedImages.set(asset.publicId, {
+              bytes,
+              restricted: asset.restricted,
+            });
+            return `https://images.example.test/${asset.publicId}.webp`;
+          },
+          read: (asset: CloudAsset) => {
+            const image = storedImages.get(asset.publicId);
+            assert.ok(image?.restricted);
+            return new Response(new Uint8Array(image.bytes));
+          },
+          remove: (asset: CloudAsset) => {
+            storedImages.delete(asset.publicId);
+          },
+        })
         .overrideProvider(EmailDeliveryService)
         .useValue({
           send: (to: string, _subject: string, html: string, key: string) => {
@@ -106,6 +136,7 @@ void describe('Registration and local login (e2e)', () => {
       app.useGlobalFilters(new HttpExceptionFilter());
       app.use(cookieParser());
       configureFrontendCors(app);
+      await configureRedisSocketAdapter(app);
       prisma = app.get(PrismaService);
       redis = app.get(RedisService).getClient();
       queue = app.get(getQueueToken(AUTH_QUEUE));
@@ -153,8 +184,12 @@ void describe('Registration and local login (e2e)', () => {
       .get(`/conversations/${conversationId}/messages`)
       .set('Cookie', `accessToken=${access}`)
       .query(query);
-  function connectChat(access?: string, origin = frontendOrigin) {
-    const address = server.address();
+  function connectChat(
+    access?: string,
+    origin = frontendOrigin,
+    target = server,
+  ) {
+    const address = target.address();
     if (!address || typeof address === 'string') {
       throw new Error('Expected the E2E API server to listen on a TCP port');
     }
@@ -1201,6 +1236,359 @@ void describe('Registration and local login (e2e)', () => {
     );
     assert.equal(page.data.nextCursor, null);
     assert.equal(page.data.hasMore, false);
+  });
+
+  void it('uploads public avatars and private chat images, reauthorizes reads and cleans retired assets', async () => {
+    const owner = await verifiedAccount();
+    const member = await verifiedAccount();
+    const outsider = await verifiedAccount();
+    const [ownerSession, memberSession, outsiderSession] = await Promise.all([
+      newSession(owner.email),
+      newSession(member.email),
+      newSession(outsider.email),
+    ]);
+    const appInstance = app;
+    assert.ok(appInstance);
+    const image = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAEUlEQVQImWP4z8AARwgWXg4ArpMP8bh5W0YAAAAASUVORK5CYII=',
+      'base64',
+    );
+    const headers = (access: string) => ({
+      Cookie: `accessToken=${access}`,
+      'X-CSRF-Protection': '1',
+    });
+    const avatar = () =>
+      request(server)
+        .patch('/users/me/avatar')
+        .set(headers(ownerSession.access))
+        .attach('file', image, {
+          filename: 'profile.png',
+          contentType: 'image/png',
+        });
+    await avatar().expect(200);
+    const initial = await prisma.user.findUniqueOrThrow({
+      where: { id: owner.id },
+    });
+    assert.ok(initial.avatarAssetId);
+    await avatar().expect(200);
+    assert.equal(
+      (
+        await prisma.mediaAsset.findUniqueOrThrow({
+          where: { id: initial.avatarAssetId },
+        })
+      ).state,
+      'DELETING',
+    );
+
+    const group = await request(server)
+      .post('/conversations/group')
+      .set(headers(ownerSession.access))
+      .send({ name: 'Private media', memberIds: [member.id] })
+      .expect(201);
+    const { id } = (group.body as { data: { id: string } }).data;
+    const clientMessageId = randomUUID();
+    const upload = (access: string, file = image) =>
+      request(server)
+        .post(`/conversations/${id}/attachments`)
+        .set(headers(access))
+        .field('clientMessageId', clientMessageId)
+        .attach('file', file, {
+          filename: 'chat.png',
+          contentType: 'image/png',
+        });
+    await upload(outsiderSession.access).expect(404);
+    await upload(ownerSession.access, Buffer.from('not an image')).expect(415);
+    await upload(ownerSession.access, Buffer.alloc(5 * 1024 * 1024 + 1)).expect(
+      413,
+    );
+    const sent = await upload(ownerSession.access).expect(201);
+    const message = (
+      sent.body as {
+        data: {
+          id: string;
+          type: string;
+          attachment: { id: string; url: string };
+          originalPayloadHash?: string;
+        };
+      }
+    ).data;
+    assert.equal(message.type, 'IMAGE');
+    assert.equal(message.originalPayloadHash, undefined);
+    const replay = await upload(ownerSession.access).expect(200);
+    assert.deepEqual(replay.body, sent.body);
+    assert.equal(
+      await prisma.attachment.count({ where: { messageId: message.id } }),
+      1,
+    );
+    const attachment = await prisma.attachment.findUniqueOrThrow({
+      where: { id: message.attachment.id },
+      include: { asset: true },
+    });
+    assert.ok(attachment.asset);
+    assert.equal(attachment.asset.restricted, true);
+    const path = message.attachment.url;
+    await request(server)
+      .get(path)
+      .set(headers(outsiderSession.access))
+      .expect(404);
+    await request(server)
+      .get(path)
+      .set(headers(memberSession.access))
+      .expect('Content-Type', /image\/webp/)
+      .expect(200);
+    await request(server)
+      .delete(`/conversations/${id}/members/${member.id}`)
+      .set(headers(ownerSession.access))
+      .expect(200);
+    await request(server)
+      .post(`/conversations/${id}/members`)
+      .set(headers(ownerSession.access))
+      .send({ userId: member.id })
+      .expect(200);
+    await request(server)
+      .get(path)
+      .set(headers(memberSession.access))
+      .expect(404);
+    await request(server)
+      .delete(`/conversations/${id}/messages/${message.id}`)
+      .set(headers(ownerSession.access))
+      .expect(200);
+    await request(server)
+      .get(path)
+      .set(headers(ownerSession.access))
+      .expect(404);
+    await appInstance.get(ImageStorageService).cleanExpiredAssets();
+    assert.equal(storedImages.has(attachment.asset.publicId), false);
+    assert.equal(
+      await prisma.mediaAsset.findUnique({
+        where: { id: initial.avatarAssetId },
+      }),
+      null,
+    );
+  });
+
+  void it('searches literal text and only within the current group membership period', async () => {
+    const owner = await verifiedAccount();
+    const member = await verifiedAccount();
+    const outsider = await newSession((await verifiedAccount()).email);
+    const [ownerSession, memberSession] = await Promise.all([
+      newSession(owner.email),
+      newSession(member.email),
+    ]);
+    const headers = (access: string) => ({
+      Cookie: `accessToken=${access}`,
+      'X-CSRF-Protection': '1',
+    });
+    const group = await request(server)
+      .post('/conversations/group')
+      .set(headers(ownerSession.access))
+      .send({ name: 'Search group', memberIds: [] })
+      .expect(201);
+    const { id } = (group.body as { data: { id: string } }).data;
+    const base = `/conversations/${id}`;
+    await sendMessage(
+      ownerSession.access,
+      id,
+      randomUUID(),
+      'Hidden 100% complete',
+    ).expect(201);
+    await request(server)
+      .post(`${base}/members`)
+      .set(headers(ownerSession.access))
+      .send({ userId: member.id })
+      .expect(200);
+    await sendMessage(
+      ownerSession.access,
+      id,
+      randomUUID(),
+      '100x complete',
+    ).expect(201);
+    await sendMessage(
+      ownerSession.access,
+      id,
+      randomUUID(),
+      'Visible 100% complete',
+    ).expect(201);
+    const removed = await sendMessage(
+      ownerSession.access,
+      id,
+      randomUUID(),
+      'Deleted 100% complete',
+    ).expect(201);
+    const messageId = (removed.body as { data: { id: string } }).data.id;
+    await request(server)
+      .delete(`${base}/messages/${messageId}`)
+      .set(headers(ownerSession.access))
+      .expect(200);
+    const search = (access: string) =>
+      request(server)
+        .get(`${base}/messages/search`)
+        .set(headers(access))
+        .query({ q: '100%' });
+    await search(outsider.access).expect(404);
+    const found = await search(memberSession.access).expect(200);
+    const items = (found.body as { data: { items: { content: string }[] } })
+      .data.items;
+    assert.deepEqual(
+      items.map(({ content }) => content),
+      ['Visible 100% complete'],
+    );
+  });
+
+  void it('queues one visible in-app notification and revokes inbox access with group membership', async () => {
+    const sender = await verifiedAccount();
+    const recipient = await verifiedAccount();
+    const senderSession = await newSession(sender.email);
+    const recipientSession = await newSession(recipient.email);
+    const headers = (access: string) => ({
+      Cookie: `accessToken=${access}`,
+      'X-CSRF-Protection': '1',
+    });
+    const added = await request(server)
+      .post('/conversations/group')
+      .set(headers(senderSession.access))
+      .send({ name: 'Notification group', memberIds: [recipient.id] })
+      .expect(201);
+    const { id } = (added.body as { data: { id: string } }).data;
+    const clientId = randomUUID();
+    const sent = await sendMessage(
+      senderSession.access,
+      id,
+      clientId,
+      'Notification test',
+    ).expect(201);
+    await sendMessage(
+      senderSession.access,
+      id,
+      clientId,
+      'Notification test',
+    ).expect(200);
+    const messageId = (sent.body as { data: { id: string } }).data.id;
+    let found: { id: string; readAt: Date | null } | null = null;
+    for (let attempt = 0; attempt < 100 && !found; attempt++) {
+      found = await prisma.notification.findFirst({
+        where: { messageId, userId: recipient.id },
+      });
+      if (!found) await new Promise<void>((resolve) => setTimeout(resolve, 50));
+    }
+    assert.ok(found);
+    assert.equal(found.readAt, null);
+    assert.equal(await prisma.notification.count({ where: { messageId } }), 1);
+    const listed = await request(server)
+      .get('/notifications')
+      .set(headers(recipientSession.access))
+      .expect(200);
+    const items = (
+      listed.body as { data: { items: { id: string; messageId: string }[] } }
+    ).data.items;
+    assert.deepEqual(
+      items.map(({ messageId: notified }) => notified),
+      [messageId],
+    );
+    await request(server)
+      .patch(`/notifications/${found.id}/read`)
+      .set(headers(senderSession.access))
+      .expect(404);
+    await request(server)
+      .patch(`/notifications/${found.id}/read`)
+      .set(headers(recipientSession.access))
+      .expect(200);
+    await request(server)
+      .delete(`/conversations/${id}/members/${recipient.id}`)
+      .set(headers(senderSession.access))
+      .expect(200);
+    await request(server)
+      .patch(`/notifications/${found.id}/read`)
+      .set(headers(recipientSession.access))
+      .expect(404);
+    const hidden = await request(server)
+      .get('/notifications')
+      .set(headers(recipientSession.access))
+      .expect(200);
+    assert.deepEqual(
+      (hidden.body as { data: { items: unknown[] } }).data.items,
+      [],
+    );
+  });
+
+  void it('relays messages and revocation across two Redis-backed API instances', async () => {
+    const owner = await verifiedAccount();
+    const member = await verifiedAccount();
+    const ownerSession = await newSession(owner.email);
+    const memberSession = await newSession(member.email);
+    const headers = (access: string) => ({
+      Cookie: `accessToken=${access}`,
+      'X-CSRF-Protection': '1',
+    });
+    const group = await request(server)
+      .post('/conversations/group')
+      .set(headers(ownerSession.access))
+      .send({ name: 'Cluster group', memberIds: [member.id] })
+      .expect(201);
+    const { id } = (group.body as { data: { id: string } }).data;
+    const module = await Test.createTestingModule({ imports: [AppModule] })
+      .overrideProvider(EmailDeliveryService)
+      .useValue({ send: () => undefined })
+      .overrideProvider(CloudinaryService)
+      .useValue({})
+      .compile();
+    const second = module.createNestApplication({ logger: false });
+    const sockets: Socket[] = [];
+    try {
+      for (const ip of ['127.0.0.1', '::ffff:127.0.0.1']) {
+        const hash = createHmac('sha256', accessSecret)
+          .update(`ip:${ip}`)
+          .digest('hex');
+        await redis.del(`chat:rate:connect:${hash}`);
+      }
+      second.use(cookieParser());
+      await configureRedisSocketAdapter(second);
+      await second.listen(0);
+      const remote = await connectChat(
+        memberSession.access,
+        frontendOrigin,
+        second.getHttpServer() as Server,
+      );
+      sockets.push(remote);
+      const local = await connectChat(ownerSession.access);
+      sockets.push(local);
+      const room = { conversationId: id };
+      assert.ok((await chatAck(remote, 'conversation:join', room)).success);
+      assert.ok((await chatAck(local, 'conversation:join', room)).success);
+      const typed = nextChatEvent<{ isTyping: boolean }>(
+        remote,
+        'typing:updated',
+      );
+      assert.ok((await chatAck(local, 'typing:start', room)).success);
+      assert.equal((await typed).isTyping, true);
+      const received = nextChatEvent<{ content: string }>(
+        remote,
+        'message:new',
+      );
+      await sendMessage(
+        ownerSession.access,
+        id,
+        randomUUID(),
+        'Across instances',
+      ).expect(201);
+      assert.equal((await received).content, 'Across instances');
+      const revoked = nextChatEvent(remote, 'group:membership-revoked');
+      await request(server)
+        .delete(`/conversations/${id}/members/${member.id}`)
+        .set(headers(ownerSession.access))
+        .expect(200);
+      await revoked;
+      assert.equal(
+        (await chatAck(remote, 'conversation:join', room)).success,
+        false,
+      );
+      const disconnected = nextChatEvent(remote, 'disconnect');
+      await logout(memberSession.access).expect(200);
+      assert.equal(await disconnected, 'io server disconnect');
+    } finally {
+      for (const socket of sockets) socket.disconnect();
+      await second.close();
+    }
   });
 
   void it('enforces group roles, history boundaries and multi-device membership revocation', async () => {

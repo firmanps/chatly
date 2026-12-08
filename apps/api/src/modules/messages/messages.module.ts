@@ -5,9 +5,17 @@ import {
 } from './messages.controller';
 import { MessagesService } from './messages.service';
 import { MessageEventsService } from './message-events.service';
+import { StorageModule } from '../../infrastructure/storage/storage.module';
+import { RedisModule } from '../../infrastructure/redis/redis.module';
+import { AttachmentsController } from './attachments.controller';
 
 @Module({
-  controllers: [MessagesController, MessageReadsController],
+  imports: [StorageModule, RedisModule],
+  controllers: [
+    MessagesController,
+    MessageReadsController,
+    AttachmentsController,
+  ],
   providers: [MessagesService, MessageEventsService],
   exports: [MessagesService, MessageEventsService],
 })

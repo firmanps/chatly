@@ -1,5 +1,5 @@
-import { ApiPropertyOptional } from '@nestjs/swagger';
-import { Type } from 'class-transformer';
+import { ApiProperty, ApiPropertyOptional, OmitType } from '@nestjs/swagger';
+import { Transform, Type } from 'class-transformer';
 import {
   IsInt,
   IsOptional,
@@ -7,6 +7,7 @@ import {
   Matches,
   Max,
   MaxLength,
+  MinLength,
   Min,
 } from 'class-validator';
 
@@ -38,4 +39,17 @@ export class ListMessagesDto {
   @Matches(/^(0|[1-9]\d*)$/)
   @MaxLength(19)
   afterSequence?: string;
+}
+
+export class SearchMessagesDto extends OmitType(ListMessagesDto, [
+  'afterSequence',
+] as const) {
+  @ApiProperty({ minLength: 3, maxLength: 100 })
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
+  @IsString()
+  @MinLength(3)
+  @MaxLength(100)
+  q!: string;
 }
