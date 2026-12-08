@@ -11,7 +11,6 @@ import { RedisService } from '../../infrastructure/redis/redis.service';
 interface PresenceEntry {
   sockets: Set<string>;
   disconnected: Set<string>;
-  publishedOnline: boolean;
   pending: Promise<void>;
   lastDisconnectedAt?: Date;
 }
@@ -37,7 +36,12 @@ local count = redis.call('ZCARD', KEYS[1])
 if #ARGV > 3 + removed then
   redis.call('PEXPIRE', KEYS[1], ttl)
 end
-return count
+local announced = redis.call('EXISTS', KEYS[2])
+if count > 0 then
+  redis.call('PSETEX', KEYS[2], ttl * 2, '1')
+  return {count, 1 - announced}
+end
+return {0, redis.call('DEL', KEYS[2])}
 `;
 
 @Injectable()
@@ -90,7 +94,6 @@ export class ChatPresenceService implements OnModuleInit, OnModuleDestroy {
     const entry = this.entries.get(userId) ?? {
       sockets: new Set<string>(),
       disconnected: new Set<string>(),
-      publishedOnline: false,
       pending: Promise.resolve(),
     };
     entry.sockets.add(socketId);
@@ -138,18 +141,19 @@ export class ChatPresenceService implements OnModuleInit, OnModuleDestroy {
     const now = new Date();
     const removed = [...entry.disconnected];
     const active = [...entry.sockets];
-    const count = await this.redis
+    const [count, changed] = (await this.redis
       .getClient()
       .eval(
         reconcileLeases,
-        1,
+        2,
         this.key(userId),
+        `${this.key(userId)}:announced`,
         now.getTime(),
         this.ttl,
         removed.length,
         ...removed,
         ...active,
-      );
+      )) as [number, number];
     const online = Number(count) > 0;
     // Preserve the last observed activity if the API exits before a disconnect.
     const observedAt = active.length ? now : entry.lastDisconnectedAt;
@@ -161,13 +165,12 @@ export class ChatPresenceService implements OnModuleInit, OnModuleDestroy {
       `;
     }
     for (const socketId of removed) entry.disconnected.delete(socketId);
-    if (online !== entry.publishedOnline) {
+    if (changed) {
       await this.listener?.({
         userId,
         status: online ? 'online' : 'offline',
         lastSeenAt: online ? null : (observedAt ?? null),
       });
-      entry.publishedOnline = online;
     }
     if (!online && !entry.sockets.size && !entry.disconnected.size)
       this.entries.delete(userId);

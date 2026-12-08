@@ -9,7 +9,7 @@
 | Scope               | Backend saja (`apps/api`)                                   |
 | Arsitektur          | Modular monolith dalam monorepo                             |
 | Checkpoint          | Phase 7 — Group chat selesai                                 |
-| Tahap berjalan      | Berikutnya Phase 8 — Advanced backend                       |
+| Tahap berjalan      | Phase 8 — verifikasi staging                                 |
 | Target MVP          | Private chat teks 1-to-1, persisten dan real-time           |
 | Status pengujian    | Lihat hasil aktual di catatan masing-masing fase               |
 
@@ -56,7 +56,7 @@ Kontrak API boleh dirancang untuk web dan mobile, tetapi tidak ada pekerjaan imp
 | Swagger / OpenAPI                                         | REST documentation                                                                    | Existing                        |
 | Socket.IO, @nestjs/websockets, @nestjs/platform-socket.io | Real-time chat                                                                        | Planned P0                      |
 | @socket.io/redis-adapter                                  | Broadcast lintas instance                                                             | Planned P2                      |
-| Cloudinary / object storage                               | Avatar dan attachment; provider belum difinalisasi                                    | Planned P2                      |
+| Cloudinary                                                | Avatar publik dan attachment gambar privat                                            | Implementasi Phase 8           |
 | Jest, Supertest, socket.io-client                         | Unit, integration, HTTP dan WebSocket E2E testing                                     | Test tooling perlu diverifikasi |
 | pnpm                                                      | Package manager                                                                       | Existing                        |
 
@@ -346,6 +346,9 @@ Semua endpoint chat/users membutuhkan autentikasi. Gunakan global prefix/version
 | POST   | `/conversations/:id/transfer-ownership`                   | P1 group    | 200, 400, 401, 403/404                         |
 | PATCH  | `/users/me/avatar`                                        | P2          | 200, 400, 401, 413, 415                        |
 | POST   | `/conversations/:id/attachments`                          | P2          | 201, 400, 401, 404, 413, 415                   |
+| GET    | `/conversations/:id/attachments/:attachmentId`             | P2          | 200, 401, 404, 503                             |
+| GET    | `/notifications?before=...&limit=30`                      | P2          | 200, 400, 401                                  |
+| PATCH  | `/notifications/:id/read`                                | P2          | 200, 401, 404                                  |
 | GET    | `/conversations/:id/messages/search?q=...`                | P2          | 200, 400, 401, 404                             |
 
 ### 7.1 Create direct conversation
@@ -602,11 +605,17 @@ CHAT_PRESENCE_TTL_SECONDS=60
 CHAT_HEARTBEAT_SECONDS=20
 CHAT_TYPING_TTL_SECONDS=8
 
-# P2 - optional storage provider configuration
-# STORAGE_PROVIDER=
-# STORAGE_BUCKET=
-# STORAGE_API_KEY=
-# STORAGE_API_SECRET=
+# Phase 8 — Cloudinary, server-side only
+CLOUDINARY_CLOUD_NAME=
+CLOUDINARY_API_KEY=
+CLOUDINARY_API_SECRET=
+CLOUDINARY_FOLDER_MODE=dynamic
+CLOUDINARY_AVATAR_FOLDER=chatly/avatars
+CLOUDINARY_CHAT_FOLDER=chatly/messages/images
+UPLOAD_AVATAR_MAX_SIZE=2097152
+UPLOAD_CHAT_IMAGE_MAX_SIZE=5242880
+CHAT_REDIS_ADAPTER_ENABLED=false
+CHAT_REDIS_CHANNEL_PREFIX=chatly:socket.io
 ```
 
 | Area           | Requirement                                                                                                                                              |
@@ -741,12 +750,27 @@ Verifikasi Phase 7 pada PostgreSQL dan Redis terisolasi: 32/32 E2E HTTP/WebSocke
 
 ### Phase 8 — Advanced backend (P2)
 
-- [ ] Object storage, avatar upload, message attachments
-- [ ] File validation, access control, orphan cleanup
-- [ ] Message search
-- [ ] Notification service, BullMQ queue dan worker
-- [ ] Redis Socket.IO adapter, multi-instance testing
-- [ ] Monitoring, backup/restore, deployment hardening
+- [x] Integrasi Cloudinary untuk avatar dan attachment gambar
+- [x] Validasi gambar, kontrol akses, dan cleanup aset yatim
+- [x] Pencarian pesan teks
+- [x] Inbox notifikasi, BullMQ queue dan worker
+- [x] Redis Socket.IO adapter dan verifikasi dua instance API
+- [x] Uji backup/restore PostgreSQL lokal dan catatan deployment
+- [ ] Smoke test Cloudinary development, pemulihan aset, dan verifikasi operasional di staging
+
+**Kontrak media.** Kirim `multipart/form-data` dengan field `file` ke `PATCH /users/me/avatar`. Gunakan `POST /conversations/:id/attachments` untuk mengunggah dan mengirim satu pesan `IMAGE` dalam satu request. Sertakan `clientMessageId` dan, jika perlu, `replyToId`. Request baru mengembalikan 201, retry identik 200, dan ID yang sama dengan payload berbeda 409. Pesan gambar tidak dapat diedit dan dapat dihapus menjadi tombstone. Gambar JPEG, PNG, dan WebP statis diproses ulang sebagai WebP tanpa metadata asal. Batas awal 2 MiB untuk avatar dan 5 MiB untuk chat. Konfigurasi dapat menurunkan batas tersebut. Video dan file umum berada di luar milestone gambar ini.
+
+Avatar menggunakan URL publik. Attachment menyimpan ID aset dan metadata di PostgreSQL, sedangkan response dan event chat hanya menyertakan path baca API. Backend mengambil aset Cloudinary bertipe `authenticated` dan memeriksa akses sebelum serta sesudah mengambil gambar. Gambar tidak boleh disimpan di cache bersama. Aset upload sementara kedaluwarsa setelah satu jam. Worker cleanup juga menghapus avatar yang diganti dan aset dari pesan yang dihapus. Kegagalan cleanup akan dicoba lagi.
+
+Untuk key produksi, gunakan role API key `Media Library User` dan akses yang dibatasi pada folder avatar dan gambar chat. Folder role bawaan `Manager` mendukung pembuatan, pembacaan, dan penghapusan aset dan di-assign ke API key lewat Admin API. Pada mode `dynamic` (default), backend mengirim `asset_folder` saat upload. Untuk product environment legacy Fixed Folders, gunakan `CLOUDINARY_FOLDER_MODE=fixed`.
+
+**Search dan notifikasi.** Pencarian memakai substring literal case-insensitive, dengan `q` minimal tiga karakter serta cursor `before`. Hasil hanya mencakup pesan `TEXT` yang terlihat dan belum dihapus. Akun migration PostgreSQL perlu izin mengaktifkan `pg_trgm` atau extension harus disiapkan oleh admin. Notifikasi memakai inbox aplikasi dan menyimpan ID tanpa isi pesan. Pesan dan penanda pekerjaan disimpan dalam transaksi yang sama. BullMQ mencoba ulang pekerjaan dengan ID yang sama, dan keanggotaan/visibilitas diperiksa kembali ketika inbox dibuka.
+
+**Checklist staging.** Terapkan migration sebelum menjalankan API baru. Mulai dari satu instance dan uji upload avatar, upload/read gambar grup, pencabutan akses saat member keluar, serta cleanup pada Cloudinary development memakai secret yang sudah dirotasi. Untuk beberapa instance, set `CHAT_REDIS_ADAPTER_ENABLED=true` di semua node. Gunakan prefix Redis yang sama dalam satu deployment dan berbeda antar environment, Redis privat, serta WebSocket upgrade di load balancer. Aktifkan sticky session bila client masih mengizinkan long polling. Saat Pub/Sub terganggu, client perlu reconnect dan resync dari PostgreSQL.
+
+Gunakan `/health/live` dan `/health/ready` untuk probe. Pantau HTTP 5xx, latensi upload dan fetch media, backlog notifikasi, kegagalan cleanup, dan koneksi Redis. Jadwalkan backup PostgreSQL dan uji restore ke DB terpisah. Verifikasi pemulihan aset Cloudinary secara terpisah karena backup PostgreSQL hanya mencakup metadata. Selesaikan uji trafik dan alerting di staging sebelum mengaktifkan deployment produksi.
+
+**Verifikasi lokal.** 36/36 E2E HTTP/WebSocket dan 30/30 unit test lulus. Layanan Cloudinary dimock. Pengujian memakai PostgreSQL dan Redis terisolasi dan mencakup relay pesan/typing, pencabutan anggota serta logout pada dua instance. Backup dan restore PostgreSQL mengembalikan jumlah pesan, attachment, notifikasi, dan migration yang sama. Smoke test Cloudinary asli dan pengujian load balancer staging belum dijalankan.
 
 Tidak ada persentase progress otomatis: bobot fitur tidak sama. Status baru harus ditentukan berdasarkan inspeksi repository dan pengujian. Fitur P1/P2 bukan penghalang untuk menyelesaikan P0.
 
@@ -862,4 +886,4 @@ perbarui checklist PRD. Jangan menandai pengujian lulus jika belum dijalankan.
 
 ---
 
-**Checkpoint:** Phase 7 menyelesaikan group chat pada satu instance API. Scaling lintas instance berada pada Phase 8.
+**Checkpoint:** Backend Phase 8 sudah tersedia. Verifikasi staging dan Cloudinary development masih terbuka.

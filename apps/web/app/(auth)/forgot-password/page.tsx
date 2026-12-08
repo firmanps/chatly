@@ -1,0 +1,45 @@
+'use client';
+
+import { useRouter } from 'next/navigation';
+import type { FormEvent } from 'react';
+import { authApi } from '@/app/lib/auth-api';
+import { saveAuthFlow } from '@/app/lib/auth-flow';
+import { useAuthAction } from '@/app/lib/use-auth-action';
+import { AuthFrame } from '@/components/auth-frame';
+import { EmailField } from '@/components/form-fields';
+
+export default function ForgotPasswordPage() {
+  const router = useRouter();
+  const { error, pending, run } = useAuthAction();
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const email = String(new FormData(event.currentTarget).get('email')).trim();
+    void run(async () => {
+      await authApi.forgot(email);
+      saveAuthFlow({ type: 'reset', email });
+      router.push('/reset-password');
+    });
+  }
+
+  return (
+    <AuthFrame
+      title="Forgot password?"
+      subtitle="Enter your email and we'll send you a reset code."
+    >
+      <form className="stack" onSubmit={submit} aria-busy={pending}>
+        <EmailField />
+        <div className="auth-submit">
+          <button className="primary" disabled={pending}>
+            {pending ? 'Please wait…' : 'Send reset code'}
+          </button>
+        </div>
+      </form>
+      {error && (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      )}
+    </AuthFrame>
+  );
+}

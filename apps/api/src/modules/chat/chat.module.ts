@@ -8,6 +8,7 @@ import { ChatRateLimitService } from './chat-rate-limit.service';
 import { ChatTypingService } from './chat-typing.service';
 import { ConversationsModule } from '../conversations/conversations.module';
 import { ChatPresenceService } from './chat-presence.service';
+import { ChatClusterTypingService } from './chat-cluster-typing.service';
 
 @Module({
   imports: [
@@ -22,6 +23,7 @@ import { ChatPresenceService } from './chat-presence.service';
     ChatRateLimitService,
     ChatTypingService,
     ChatPresenceService,
+    ChatClusterTypingService,
   ],
 })
 export class ChatModule {}

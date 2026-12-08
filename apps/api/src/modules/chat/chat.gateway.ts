@@ -47,6 +47,7 @@ import {
   type PresenceView,
 } from './chat-presence.service';
 import { ChatTypingService } from './chat-typing.service';
+import { ChatClusterTypingService } from './chat-cluster-typing.service';
 import {
   lockGroup,
   requireActiveMember,
@@ -151,6 +152,7 @@ export class ChatGateway
   private unsubscribeRevocations: (() => void) | undefined;
   private unsubscribeMessages: (() => void) | undefined;
   private unsubscribeGroups: (() => void) | undefined;
+  private readonly clustered: boolean;
 
   constructor(
     private readonly jwt: JwtService,
@@ -164,23 +166,36 @@ export class ChatGateway
     private readonly typing: ChatTypingService,
     private readonly presence: ChatPresenceService,
     private readonly groups: GroupEventsService,
-  ) {}
+    private readonly clusterTyping: ChatClusterTypingService,
+  ) {
+    this.clustered = config.get('CHAT_REDIS_ADAPTER_ENABLED') === 'true';
+  }
 
   afterInit(namespace: Namespace): void {
     this.namespace = namespace;
     this.unsubscribeMessages = this.events.subscribe((event) => {
-      void this.broadcastMessageEvent(event).catch(() =>
-        this.logger.warn('Chat message broadcast failed'),
-      );
+      if (this.clustered) namespace.serverSideEmit('cluster:message', event);
+      this.deliverMessage(event);
     });
     this.presence.subscribe((presence) => this.broadcastPresence(presence));
     this.unsubscribeGroups = this.groups.subscribe(async (change) => {
-      try {
-        await this.applyGroupChange(change);
-      } catch {
-        this.logger.warn('Group change broadcast failed');
-      }
+      if (this.clustered) namespace.serverSideEmit('cluster:group', change);
+      await this.deliverGroupChange(change);
     });
+    if (this.clustered) {
+      namespace.on('cluster:message', (event: MessageEvent) =>
+        this.deliverMessage(event),
+      );
+      namespace.on('cluster:group', (change: GroupChange) => {
+        void this.deliverGroupChange(change);
+      });
+      namespace.on(
+        'cluster:typing',
+        (conversationId: string, userId: string, active: boolean) => {
+          void this.deliverTyping(conversationId, userId, active);
+        },
+      );
+    }
     namespace.use((socket, next) => {
       void this.authenticate(socket).then(
         () => next(),
@@ -452,7 +467,13 @@ export class ChatGateway
         if (!socket.rooms.has(conversationRoom(id)))
           throw new NotFoundException('Conversation not found');
         if (active)
-          this.typing.start(socket.id, id, userId, this.publishTyping);
+          this.typing.start(
+            socket.id,
+            id,
+            userId,
+            this.publishTyping,
+            this.clustered,
+          );
         else this.typing.stop(socket.id, id, userId, this.publishTyping);
       });
       this.ack(ack, { success: true });
@@ -466,10 +487,56 @@ export class ChatGateway
     userId: string,
     isTyping: boolean,
   ) => {
-    void this.broadcastTyping(conversationId, userId, isTyping).catch(() =>
+    void this.relayTyping(conversationId, userId, isTyping).catch(() =>
       this.logger.warn('Chat typing broadcast failed'),
     );
   };
+
+  private async relayTyping(
+    conversationId: string,
+    userId: string,
+    active: boolean,
+  ) {
+    if (this.clustered) {
+      if (
+        !(await this.clusterTyping.transition(conversationId, userId, active))
+      )
+        return;
+      this.namespace.serverSideEmit(
+        'cluster:typing',
+        conversationId,
+        userId,
+        active,
+      );
+    }
+    await this.deliverTyping(conversationId, userId, active);
+  }
+
+  private async deliverTyping(
+    conversationId: string,
+    userId: string,
+    active: boolean,
+  ) {
+    try {
+      await this.broadcastTyping(conversationId, userId, active);
+    } catch {
+      this.logger.warn('Chat typing broadcast failed');
+    }
+  }
+
+  private deliverMessage(event: MessageEvent): void {
+    void this.broadcastMessageEvent(event).catch(() =>
+      this.logger.warn('Chat message broadcast failed'),
+    );
+  }
+
+  private async deliverGroupChange(change: GroupChange): Promise<void> {
+    try {
+      await this.applyGroupChange(change);
+    } catch {
+      this.logger.warn('Group change broadcast failed');
+    }
+  }
 
   private async broadcastTyping(
     conversationId: string,
@@ -497,7 +564,7 @@ export class ChatGateway
         return socket && peers.has(this.identities.get(socket)?.userId ?? '');
       });
       if (sockets.length)
-        this.namespace
+        this.namespace.local
           .to(sockets)
           .emit('typing:updated', { conversationId, userId, isTyping });
     });
@@ -509,7 +576,9 @@ export class ChatGateway
   }: GroupChange) {
     if (revokedUserId) {
       const room = userRoom(revokedUserId);
-      this.namespace.in(room).socketsLeave(conversationRoom(conversationId));
+      this.namespace.local
+        .in(room)
+        .socketsLeave(conversationRoom(conversationId));
       for (const socketId of this.namespace.adapter.rooms.get(room) ?? []) {
         this.typing.stop(
           socketId,
@@ -518,7 +587,7 @@ export class ChatGateway
           this.publishTyping,
         );
       }
-      this.namespace
+      this.namespace.local
         .to(room)
         .emit('group:membership-revoked', { conversationId });
     }
@@ -529,7 +598,7 @@ export class ChatGateway
         select: { userId: true },
       });
       if (members.length)
-        this.namespace
+        this.namespace.local
           .to(members.map(({ userId }) => userRoom(userId)))
           .emit('group:updated', { conversationId });
     });
@@ -564,7 +633,7 @@ export class ChatGateway
             })
           : null;
       for (const member of members) {
-        const target = this.namespace.to(userRoom(member.userId));
+        const target = this.namespace.local.to(userRoom(member.userId));
         const payload =
           reply && 'replyTo' in data && data.replyTo
             ? reply.sequence <= member.joinedAfterSequence

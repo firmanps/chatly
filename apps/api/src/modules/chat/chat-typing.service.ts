@@ -30,6 +30,7 @@ export class ChatTypingService implements OnModuleDestroy {
     conversationId: string,
     userId: string,
     publish: PublishTyping,
+    publishRefresh = false,
   ): void {
     const key = `${conversationId}:${userId}`;
     const existing = this.groups.get(key);
@@ -48,7 +49,7 @@ export class ChatTypingService implements OnModuleDestroy {
       ).unref(),
     );
     this.groups.set(key, group);
-    if (!existing) publish(conversationId, userId, true);
+    if (!existing || publishRefresh) publish(conversationId, userId, true);
   }
 
   stop(
