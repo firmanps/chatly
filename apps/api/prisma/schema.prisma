@@ -14,6 +14,7 @@ model User {
   password        String?   @db.VarChar(255)
   avatar          String?   @db.Text
   emailVerifiedAt DateTime? @map("email_verified_at")
+  lastSeenAt      DateTime? @map("last_seen_at") @db.Timestamptz(3)
   createdAt       DateTime  @default(now()) @map("created_at")
   updatedAt       DateTime  @updatedAt @map("updated_at")
 
@@ -120,17 +121,23 @@ model ConversationMember {
 }
 
 model Message {
-  id              String      @id @default(uuid()) @db.Uuid
-  conversationId  String      @map("conversation_id") @db.Uuid
-  senderId        String      @map("sender_id") @db.Uuid
-  clientMessageId String      @map("client_message_id") @db.Uuid
-  sequence        BigInt
-  type            MessageType @default(TEXT)
-  content         String?     @db.Text
-  createdAt       DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  id                  String      @id @default(uuid()) @db.Uuid
+  conversationId      String      @map("conversation_id") @db.Uuid
+  senderId            String      @map("sender_id") @db.Uuid
+  clientMessageId     String      @map("client_message_id") @db.Uuid
+  sequence            BigInt
+  type                MessageType @default(TEXT)
+  content             String?     @db.Text
+  createdAt           DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  replyToId           String?     @map("reply_to_id") @db.Uuid
+  editedAt            DateTime?   @map("edited_at") @db.Timestamptz(3)
+  deletedAt           DateTime?   @map("deleted_at") @db.Timestamptz(3)
+  originalPayloadHash String?     @map("original_payload_hash") @db.VarChar(64)
 
   conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Restrict)
   sender       User         @relation(fields: [senderId], references: [id], onDelete: Restrict)
+  replyTo      Message?     @relation("MessageReplies", fields: [replyToId], references: [id], onDelete: Restrict)
+  replies      Message[]    @relation("MessageReplies")
 
   @@unique([conversationId, sequence], map: "messages_conversation_id_sequence_key")
   @@unique([conversationId, senderId, clientMessageId], map: "messages_conversation_id_sender_id_client_message_id_key")

@@ -1,11 +1,14 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Header,
   HttpStatus,
+  HttpCode,
   Param,
   ParseUUIDPipe,
+  Patch,
   Post,
   Query,
   Req,
@@ -33,7 +36,9 @@ import { AccessTokenGuard } from '../auth/guards/access-token.guard';
 import { SessionCsrfGuard } from '../auth/guards/session-csrf.guard';
 import type { AccessPrincipal } from '../auth/services/session.service';
 import { ListMessagesDto } from './dto/list-messages.dto';
-import { SendMessageDto } from './dto/send-message.dto';
+import { EditMessageDto, SendMessageDto } from './dto/send-message.dto';
+import { MarkReadDto } from './dto/mark-read.dto';
+import { MessageEventsService } from './message-events.service';
 import { MessagesService } from './messages.service';
 
 type AuthenticatedRequest = Request & { user: AccessPrincipal };
@@ -49,7 +54,10 @@ const strictValidation = new ValidationPipe({
 @UsePipes(strictValidation)
 @ApiCookieAuth(ACCESS_COOKIE)
 export class MessagesController {
-  constructor(private readonly messages: MessagesService) {}
+  constructor(
+    private readonly messages: MessagesService,
+    private readonly events: MessageEventsService,
+  ) {}
 
   @Post()
   @UseGuards(SessionCsrfGuard)
@@ -78,8 +86,54 @@ export class MessagesController {
       request.user.profile.id,
       dto.clientMessageId,
       dto.content,
+      dto.replyToId,
     );
+    if (result.created)
+      this.events.publish({ name: 'message:new', data: result.message });
     response.status(result.created ? HttpStatus.CREATED : HttpStatus.OK);
+    return { success: true, data: result.message };
+  }
+
+  @Patch(':messageId')
+  @UseGuards(SessionCsrfGuard)
+  @Header('Cache-Control', 'no-store')
+  @ApiHeader({ name: 'X-CSRF-Protection', required: true })
+  @ApiOperation({ summary: 'Edit your text message' })
+  async edit(
+    @Req() request: AuthenticatedRequest,
+    @Param('conversationId', new ParseUUIDPipe()) conversationId: string,
+    @Param('messageId', new ParseUUIDPipe()) messageId: string,
+    @Body() dto: EditMessageDto,
+  ) {
+    const result = await this.messages.mutateMessage(
+      conversationId,
+      request.user.profile.id,
+      messageId,
+      dto,
+    );
+    if (result.changed)
+      this.events.publish({ name: 'message:updated', data: result.message });
+    return { success: true, data: result.message };
+  }
+
+  @Delete(':messageId')
+  @UseGuards(SessionCsrfGuard)
+  @Header('Cache-Control', 'no-store')
+  @ApiHeader({ name: 'X-CSRF-Protection', required: true })
+  @ApiOperation({ summary: 'Delete your message and return its tombstone' })
+  async remove(
+    @Req() request: AuthenticatedRequest,
+    @Param('conversationId', new ParseUUIDPipe()) conversationId: string,
+    @Param('messageId', new ParseUUIDPipe()) messageId: string,
+  ) {
+    const result = await this.messages.mutateMessage(
+      conversationId,
+      request.user.profile.id,
+      messageId,
+      { delete: true },
+    );
+    if (result.changed)
+      this.events.publish({ name: 'message:deleted', data: result.message });
     return { success: true, data: result.message };
   }
 
@@ -129,5 +183,36 @@ export class MessagesController {
       dto.afterSequence,
     );
     return { success: true, data };
+  }
+}
+
+@Controller('conversations/:conversationId/read')
+@UseGuards(AccessTokenGuard, SessionCsrfGuard)
+@UsePipes(strictValidation)
+@ApiCookieAuth(ACCESS_COOKIE)
+export class MessageReadsController {
+  constructor(
+    private readonly messages: MessagesService,
+    private readonly events: MessageEventsService,
+  ) {}
+
+  @Post()
+  @HttpCode(HttpStatus.OK)
+  @Header('Cache-Control', 'no-store')
+  @ApiHeader({ name: 'X-CSRF-Protection', required: true })
+  @ApiOperation({ summary: 'Advance your read pointer in the conversation' })
+  async markRead(
+    @Req() request: AuthenticatedRequest,
+    @Param('conversationId', new ParseUUIDPipe()) conversationId: string,
+    @Body() dto: MarkReadDto,
+  ) {
+    const result = await this.messages.markRead(
+      conversationId,
+      request.user.profile.id,
+      dto.sequence,
+    );
+    if (result.changed)
+      this.events.publish({ name: 'message:read', data: result.data });
+    return { success: true, data: result.data };
   }
 }

@@ -4,8 +4,8 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { createHash } from 'node:crypto';
 import { Prisma } from '../../generated/prisma/client';
-import type { Message } from '../../generated/prisma/client';
 import { PrismaService } from '../../infrastructure/prisma/prisma.service';
 
 const messageSelect = {
@@ -17,10 +17,21 @@ const messageSelect = {
   type: true,
   content: true,
   createdAt: true,
+  editedAt: true,
+  deletedAt: true,
+  replyToId: true,
+  replyTo: { select: { id: true, senderId: true, deletedAt: true } },
 } satisfies Prisma.MessageSelect;
 
 type MessageRow = Prisma.MessageGetPayload<{ select: typeof messageSelect }>;
-type MessageView = Omit<Message, 'sequence'> & { sequence: string };
+export type MessageView = Omit<MessageRow, 'sequence'> & { sequence: string };
+const retrySelect = { ...messageSelect, originalPayloadHash: true };
+
+function payloadHash(content: string | null, replyToId: string | null) {
+  return createHash('sha256')
+    .update(JSON.stringify([content, replyToId]))
+    .digest('hex');
+}
 
 export interface SendMessageResult {
   message: MessageView;
@@ -44,7 +55,10 @@ export class MessagesService {
     senderId: string,
     clientMessageId: string,
     content: string,
+    replyToId?: string,
   ): Promise<SendMessageResult> {
+    const targetId = replyToId?.toLowerCase() ?? null;
+    const hash = payloadHash(content, targetId);
     try {
       return await this.prisma.$transaction(async (transaction) => {
         const member = await transaction.conversationMember.findUnique({
@@ -63,9 +77,19 @@ export class MessagesService {
               clientMessageId,
             },
           },
-          select: messageSelect,
+          select: retrySelect,
         });
-        if (existing) return this.resolveRetry(existing, content);
+        if (existing) return this.resolveRetry(existing, hash);
+
+        if (
+          targetId &&
+          !(await transaction.message.findFirst({
+            where: { id: targetId, conversationId },
+            select: { id: true },
+          }))
+        ) {
+          throw new NotFoundException('Reply target not found');
+        }
 
         const conversation = await transaction.conversation.update({
           where: { id: conversationId },
@@ -81,6 +105,8 @@ export class MessagesService {
             sequence: conversation.lastSequence,
             type: 'TEXT',
             content,
+            replyToId: targetId,
+            originalPayloadHash: hash,
             createdAt,
           },
           select: messageSelect,
@@ -115,11 +141,104 @@ export class MessagesService {
             clientMessageId,
           },
         },
-        select: messageSelect,
+        select: retrySelect,
       });
       if (!existing) throw error;
-      return this.resolveRetry(existing, content);
+      return this.resolveRetry(existing, hash);
     }
+  }
+
+  async mutateMessage(
+    conversationId: string,
+    userId: string,
+    messageId: string,
+    mutation: { content: string } | { delete: true },
+  ): Promise<{ message: MessageView; changed: boolean }> {
+    return this.prisma.$transaction(async (transaction) => {
+      const member = await transaction.conversationMember.findUnique({
+        where: { conversationId_userId: { conversationId, userId } },
+        select: { id: true },
+      });
+      if (!member) throw new NotFoundException('Conversation not found');
+
+      // Serialize edit/delete and preserve the original hash for pre-Phase 6 rows.
+      const locked = await transaction.$queryRaw<{ id: string }[]>`
+        SELECT id FROM messages
+        WHERE id = ${messageId}::uuid
+          AND conversation_id = ${conversationId}::uuid
+          AND sender_id = ${userId}::uuid
+        FOR UPDATE
+      `;
+      if (!locked.length) throw new NotFoundException('Message not found');
+      const { originalPayloadHash, ...current } =
+        await transaction.message.findUniqueOrThrow({
+          where: { id: messageId },
+          select: retrySelect,
+        });
+      if ('content' in mutation && current.deletedAt) {
+        throw new ConflictException('Message was deleted');
+      }
+      if (
+        current.deletedAt ||
+        ('content' in mutation && mutation.content === current.content)
+      ) {
+        return { message: this.toMessageView(current), changed: false };
+      }
+
+      const now = new Date(
+        Math.max(
+          Date.now(),
+          (current.editedAt ?? current.createdAt).getTime() + 1,
+        ),
+      );
+      const message = await transaction.message.update({
+        where: { id: messageId },
+        data: {
+          originalPayloadHash:
+            originalPayloadHash ??
+            payloadHash(current.content, current.replyToId),
+          ...('content' in mutation
+            ? { content: mutation.content, editedAt: now }
+            : { content: null, deletedAt: now }),
+        },
+        select: messageSelect,
+      });
+      return { message: this.toMessageView(message), changed: true };
+    });
+  }
+
+  async markRead(conversationId: string, userId: string, value: string) {
+    const sequence = this.parseSequence(value, 'read');
+    return this.prisma.$transaction(async (transaction) => {
+      const key = { conversationId, userId };
+      const member = await transaction.conversationMember.findUnique({
+        where: { conversationId_userId: key },
+        select: { id: true },
+      });
+      if (!member) throw new NotFoundException('Conversation not found');
+      const message = await transaction.message.findUnique({
+        where: { conversationId_sequence: { conversationId, sequence } },
+        select: { id: true },
+      });
+      if (!message) throw new BadRequestException('Invalid read sequence');
+
+      const update = await transaction.conversationMember.updateMany({
+        where: { ...key, lastReadSequence: { lt: sequence } },
+        data: { lastReadSequence: sequence },
+      });
+      const current = await transaction.conversationMember.findUniqueOrThrow({
+        where: { conversationId_userId: key },
+        select: { lastReadSequence: true },
+      });
+      return {
+        changed: update.count > 0,
+        data: {
+          conversationId,
+          userId,
+          sequence: current.lastReadSequence.toString(),
+        },
+      };
+    });
   }
 
   async listMessages(
@@ -173,10 +292,17 @@ export class MessagesService {
   }
 
   private resolveRetry(
-    message: MessageRow,
-    content: string,
+    {
+      originalPayloadHash,
+      ...message
+    }: MessageRow & { originalPayloadHash: string | null },
+    hash: string,
   ): SendMessageResult {
-    if (message.type !== 'TEXT' || message.content !== content) {
+    if (
+      message.type !== 'TEXT' ||
+      (originalPayloadHash ??
+        payloadHash(message.content, message.replyToId ?? null)) !== hash
+    ) {
       throw new ConflictException({
         code: 'MESSAGE_IDEMPOTENCY_CONFLICT',
         message: 'Message ID already used with different content',

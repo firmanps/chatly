@@ -197,9 +197,9 @@ void describe('Registration and local login (e2e)', () => {
         });
     });
   }
-  function nextChatEvent(socket: Socket, event: string) {
-    return new Promise<unknown>((resolve, reject) => {
-      const listener = (payload: unknown) => {
+  function nextChatEvent<T = unknown>(socket: Socket, event: string) {
+    return new Promise<T>((resolve, reject) => {
+      const listener = (payload: T) => {
         clearTimeout(timer);
         resolve(payload);
       };
@@ -1201,6 +1201,286 @@ void describe('Registration and local login (e2e)', () => {
     );
     assert.equal(page.data.nextCursor, null);
     assert.equal(page.data.hasMore, false);
+  });
+
+  void it('keeps replies, tombstones, retries and concurrent read receipts consistent', async () => {
+    const sender = await verifiedAccount();
+    const recipient = await verifiedAccount();
+    const outsider = await verifiedAccount();
+    const senderSession = await newSession(sender.email);
+    const recipientSession = await newSession(recipient.email);
+    const outsiderSession = await newSession(outsider.email);
+    const created = await createDirect(
+      senderSession.access,
+      recipient.id,
+    ).expect(201);
+    const { id } = (created.body as { data: { id: string } }).data;
+    const other = await createDirect(senderSession.access, outsider.id).expect(
+      201,
+    );
+    const otherId = (other.body as { data: { id: string } }).data.id;
+    const base = `/conversations/${id}`;
+    const cookie = (access: string) => `accessToken=${access}`;
+    const detail = () =>
+      request(server).get(base).set('Cookie', cookie(recipientSession.access));
+    const clientMessageId = randomUUID();
+    const original = 'Original private text';
+    const initial = await sendMessage(
+      senderSession.access,
+      id,
+      clientMessageId,
+      original,
+    ).expect(201);
+    const { id: messageId } = (initial.body as { data: { id: string } }).data;
+    const edit = (access: string, content = 'Edited text') =>
+      request(server)
+        .patch(`${base}/messages/${messageId}`)
+        .set('Cookie', cookie(access))
+        .set('X-CSRF-Protection', '1')
+        .send({ content });
+    const read = (sequence: string, access = recipientSession.access) =>
+      request(server)
+        .post(`${base}/read`)
+        .set('Cookie', cookie(access))
+        .set('X-CSRF-Protection', '1')
+        .send({ sequence });
+
+    await prisma.message.update({
+      where: { id: messageId },
+      data: { originalPayloadHash: null },
+    });
+    const socket = await connectChat(recipientSession.access);
+    try {
+      await edit(recipientSession.access).expect(404);
+      await edit(outsiderSession.access).expect(404);
+      const updateEvent = nextChatEvent<{ content: string }>(
+        socket,
+        'message:updated',
+      );
+      await edit(senderSession.access).expect(200);
+      assert.equal((await updateEvent)?.content, 'Edited text');
+      await sendMessage(
+        senderSession.access,
+        id,
+        clientMessageId,
+        original,
+      ).expect(200);
+      await sendMessage(
+        senderSession.access,
+        id,
+        clientMessageId,
+        'Edited text',
+      ).expect(409);
+
+      const reply = {
+        clientMessageId: randomUUID(),
+        content: 'Reply',
+        replyToId: messageId,
+      };
+      await request(server)
+        .post(`/conversations/${otherId}/messages`)
+        .set('Cookie', cookie(senderSession.access))
+        .set('X-CSRF-Protection', '1')
+        .send(reply)
+        .expect(404);
+      const sentReply = await chatAck(socket, 'message:send', {
+        conversationId: id,
+        ...reply,
+      });
+      assert.ok(sentReply.success);
+      const replyId = sentReply.data?.id;
+      assert.equal(typeof replyId, 'string');
+      await sendMessage(senderSession.access, id, randomUUID(), 'Third').expect(
+        201,
+      );
+      const beforeRead = (await detail().expect(200)).body as {
+        data: { unreadCount: number };
+      };
+      assert.equal(beforeRead.data.unreadCount, 2);
+      await read('4').expect(400);
+      await read('1', outsiderSession.access).expect(404);
+      const readEvent = nextChatEvent(socket, 'message:read');
+      await Promise.all([read('1').expect(200), read('3').expect(200)]);
+      await readEvent;
+      const stored = await prisma.conversationMember.findUniqueOrThrow({
+        where: {
+          conversationId_userId: { conversationId: id, userId: recipient.id },
+        },
+      });
+      assert.equal(stored.lastReadSequence, 3n);
+      const older = await chatAck(socket, 'message:mark-read', {
+        conversationId: id,
+        sequence: '1',
+      });
+      assert.ok(older.success);
+      assert.equal(older.data?.sequence, '3');
+      const afterRead = (await detail().expect(200)).body as {
+        data: { unreadCount: number };
+      };
+      assert.equal(afterRead.data.unreadCount, 0);
+
+      const deleteEvent = nextChatEvent<{ content: null }>(
+        socket,
+        'message:deleted',
+      );
+      const remove = request(server)
+        .delete(`${base}/messages/${messageId}`)
+        .set('Cookie', cookie(senderSession.access))
+        .set('X-CSRF-Protection', '1');
+      const [updated, deleted] = await Promise.all([
+        edit(senderSession.access, 'Concurrent edit'),
+        remove,
+      ]);
+      assert.ok([200, 409].includes(updated.status));
+      assert.equal(deleted.status, 200);
+      assert.equal((await deleteEvent)?.content, null);
+      const replay = await sendMessage(
+        senderSession.access,
+        id,
+        clientMessageId,
+        original,
+      ).expect(200);
+      const replayData = (replay.body as { data: Record<string, unknown> })
+        .data;
+      assert.equal(replayData.content, null);
+      assert.equal(replayData.originalPayloadHash, undefined);
+      const history = await readMessages(recipientSession.access, id).expect(
+        200,
+      );
+      const { items } = (
+        history.body as {
+          data: {
+            items: {
+              content: string | null;
+              replyTo: { id: string; deletedAt: string | null } | null;
+            }[];
+          };
+        }
+      ).data;
+      assert.equal(items[1]?.replyTo?.id, messageId);
+      assert.ok(items[1]?.replyTo?.deletedAt);
+      assert.equal(items[2]?.content, null);
+      const socketEdit = await chatAck(socket, 'message:edit', {
+        conversationId: id,
+        messageId: replyId,
+        content: 'Updated reply',
+      });
+      assert.ok(socketEdit.success);
+      assert.equal(socketEdit.data?.content, 'Updated reply');
+      const socketDelete = await chatAck(socket, 'message:delete', {
+        conversationId: id,
+        messageId: replyId,
+      });
+      assert.ok(socketDelete.success);
+      assert.equal(socketDelete.data?.content, null);
+      assert.equal(
+        await prisma.message.count({ where: { conversationId: id } }),
+        3,
+      );
+    } finally {
+      socket.disconnect();
+    }
+  });
+
+  void it('scopes typing and presence to peers and keeps multi-device tracking active', async () => {
+    const first = await verifiedAccount();
+    const second = await verifiedAccount();
+    const outsider = await verifiedAccount();
+    const firstSession = await newSession(first.email);
+    const secondSession = await newSession(second.email);
+    const outsiderSession = await newSession(outsider.email);
+    const created = await createDirect(firstSession.access, second.id).expect(
+      201,
+    );
+    const conversationId = (created.body as { data: { id: string } }).data.id;
+    const room = { conversationId };
+    const sockets: Socket[] = [];
+
+    try {
+      const viewer = await connectChat(secondSession.access);
+      sockets.push(viewer);
+      const outside = await connectChat(outsiderSession.access);
+      sockets.push(outside);
+      let leakedEvents = 0;
+      outside.on('presence:updated', () => leakedEvents++);
+      outside.on('typing:updated', () => leakedEvents++);
+      const online = nextChatEvent<{ status: string }>(
+        viewer,
+        'presence:updated',
+      );
+      const device1 = await connectChat(firstSession.access);
+      sockets.push(device1);
+      const device2 = await connectChat(firstSession.access);
+      sockets.push(device2);
+      assert.equal((await online)?.status, 'online');
+      assert.equal(
+        (await chatAck(outside, 'presence:get', room)).success,
+        false,
+      );
+      assert.equal(
+        (await chatAck(outside, 'typing:start', room)).success,
+        false,
+      );
+
+      for (const socket of [viewer, device1, device2]) {
+        assert.equal(
+          (await chatAck(socket, 'conversation:join', room)).success,
+          true,
+        );
+      }
+      const starts = nextChatEvent<{ isTyping: boolean }>(
+        viewer,
+        'typing:updated',
+      );
+      assert.equal(
+        (await chatAck(device1, 'typing:start', room)).success,
+        true,
+      );
+      assert.equal((await starts)?.isTyping, true);
+      assert.equal(
+        (await chatAck(device2, 'typing:start', room)).success,
+        true,
+      );
+      const stops = nextChatEvent<{ isTyping: boolean }>(
+        viewer,
+        'typing:updated',
+      );
+      device1.disconnect();
+      const snapshot = await chatAck(viewer, 'presence:get', room);
+      assert.ok(snapshot.success);
+      assert.equal(snapshot.data?.status, 'online');
+      assert.equal((await chatAck(device2, 'typing:stop', room)).success, true);
+      assert.equal((await stops)?.isTyping, false);
+      const offline = nextChatEvent<{ status: string; lastSeenAt: string }>(
+        viewer,
+        'presence:updated',
+      );
+      device2.disconnect();
+      const update = await offline;
+      assert.equal(update?.status, 'offline');
+      assert.ok(update?.lastSeenAt);
+      assert.equal(leakedEvents, 0);
+      const persisted = await prisma.user.findUniqueOrThrow({
+        where: { id: first.id },
+      });
+      assert.ok(persisted.lastSeenAt);
+      await redis.zadd(
+        `chat:presence:user:${first.id}`,
+        Date.now() - 1000,
+        'expired-worker-socket',
+      );
+      const expired = await chatAck(viewer, 'presence:get', room);
+      assert.ok(expired.success);
+      assert.equal(expired.data?.status, 'offline');
+      const onlineAgain = nextChatEvent<{ status: string }>(
+        viewer,
+        'presence:updated',
+      );
+      sockets.push(await connectChat(firstSession.access));
+      assert.equal((await onlineAgain).status, 'online');
+    } finally {
+      for (const socket of sockets) socket.disconnect();
+    }
   });
 
   void it('authenticates chat sockets, authorizes rooms, broadcasts committed messages, and disconnects revoked sessions', async () => {

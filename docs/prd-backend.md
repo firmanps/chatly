@@ -5,15 +5,15 @@
 | Informasi           | Detail                                                      |
 | ------------------- | ----------------------------------------------------------- |
 | Versi dokumen       | 2.0                                                         |
-| Terakhir diperbarui | 7 Desember 2026                                             |
+| Terakhir diperbarui | 8 Desember 2026                                             |
 | Scope               | Backend saja (`apps/api`)                                   |
 | Arsitektur          | Modular monolith dalam monorepo                             |
-| Checkpoint          | Auth Module selesai menurut konfirmasi pengembang           |
-| Tahap berjalan      | Users Module — profile dan pencarian pengguna               |
+| Checkpoint          | Phase 6 — Messaging improvements diimplementasikan           |
+| Tahap berjalan      | Phase 6 selesai; berikutnya Phase 7 — Group chat             |
 | Target MVP          | Private chat teks 1-to-1, persisten dan real-time           |
-| Status pengujian    | Build/typecheck/lint lulus; 12 unit tests lulus; Users E2E belum dijalankan (isolated DB/Redis tidak tersedia) |
+| Status pengujian    | Lihat hasil aktual di catatan masing-masing fase               |
 
-> Dokumen ini meneruskan PRD Authentication tanggal 4 Desember 2026 (`prd.md`). Tidak perlu membangun ulang Auth Module. Status auth didasarkan pada konfirmasi pengembang, bukan inspeksi source code; detail kontrak dan pengujian perlu dicocokkan dengan implementasi aktual. Desain chat berikut adalah usulan requirements, belum merupakan fitur yang sudah diimplementasikan. Checklist `[x]` menandai checkpoint yang telah dilalui/dikonfirmasi, bukan bukti semua test lulus.
+> Dokumen ini meneruskan PRD Authentication tanggal 4 Desember 2026 (`prd.md`). Status implementasi dan hasil verifikasi dicatat pada roadmap per fase. Checklist `[x]` menandai checkpoint, sedangkan hasil pengujian dicatat secara eksplisit.
 
 ## 1. Ringkasan produk
 
@@ -420,14 +420,15 @@ Namespace usulan `/chat`, konfigurasi path Socket.IO disesuaikan deployment. Gun
 | ------------------------------------ | ----------------------------------- | ----------------------------------------------------- | ---- |
 | `conversation:join`                  | Client -> server                    | conversationId                                        | P0   |
 | `conversation:leave`                 | Client -> server                    | conversationId (keluar room, bukan keluar membership) | P0   |
-| `message:send`                       | Client -> server                    | conversationId, clientMessageId, content              | P0   |
+| `message:send`                       | Client -> server                    | conversationId, clientMessageId, content, replyToId opsional (P1) | P0/P1 |
 | `message:new`                        | Server -> client                    | persisted message                                     | P0   |
 | `conversation:updated`               | Server -> client                    | conversationId, lastMessageAt, lastSequence           | P0   |
-| `message:edit` / `message:updated`   | Client -> server / server -> client | messageId, content / persisted update                 | P1   |
-| `message:delete` / `message:deleted` | Client -> server / server -> client | messageId / tombstone                                 | P1   |
-| `message:mark-read` / `message:read` | Client -> server / server -> client | conversationId, sequence / userId, sequence           | P1   |
+| `message:edit` / `message:updated`   | Client -> server / server -> client | conversationId, messageId, content / pesan hasil edit | P1   |
+| `message:delete` / `message:deleted` | Client -> server / server -> client | conversationId, messageId / tombstone                 | P1   |
+| `message:mark-read` / `message:read` | Client -> server / server -> client | conversationId, sequence / conversationId, userId, sequence | P1 |
 | `typing:start` / `typing:stop`       | Client -> server                    | conversationId                                        | P1   |
 | `typing:updated`                     | Server -> client                    | conversationId, userId, isTyping                      | P1   |
+| `presence:get`                       | Client -> server                    | conversationId / ACK berisi snapshot presence lawan chat | P1 |
 | `presence:updated`                   | Server -> client                    | userId, status, lastSeenAt (bila diizinkan)           | P1   |
 
 Contoh `message:send`:
@@ -502,6 +503,8 @@ Transaction mengunci row conversation atau memakai update counter atomik, sehing
 2. Client dapat meminta history setelah sequence terakhir yang diketahui dan refetch daftar conversation.
 3. Event real-time yang tiba selama fetch digabung berdasarkan ID dan sequence, sehingga tidak ada duplikasi; jangan hanya mengandalkan event untuk riwayat.
 4. ACK yang hilang dapat diatasi dengan mengirim ulang `clientMessageId` yang sama.
+5. Untuk Phase 6, ambil ulang halaman history yang masih ditampilkan dan detail/list conversation. Catch-up `afterSequence` hanya menemukan pesan baru karena edit/delete mempertahankan sequence. Terapkan tombstone sebagai perubahan final dan gunakan `editedAt` untuk mengurutkan edit; merge read receipt per anggota dengan sequence maksimum.
+6. Setelah join ulang, panggil `presence:get` untuk setiap percakapan DIRECT yang sedang ditampilkan.
 
 ## 10. Redis dan BullMQ
 
@@ -509,13 +512,13 @@ Pertahankan auth keys existing (`auth:register:*`, `auth:otp:*`, dan lainnya). J
 
 | Redis data                              | Fungsi                                                | TTL awal / fase                                       |
 | --------------------------------------- | ----------------------------------------------------- | ----------------------------------------------------- |
-| `chat:presence:socket:{socketId}`       | Marker koneksi user                                   | 60 detik, heartbeat 20 detik; P1                      |
-| `chat:presence:user:{userId}`           | Index socket aktif; mis. sorted set expiry per socket | Prune member expired dan TTL key sesuai heartbeat; P1 |
-| `chat:typing:{conversationId}:{userId}` | Typing state (bila perlu koordinasi lintas proses)    | 5–10 detik; P1                                        |
+| `chat:presence:user:{userId}`           | Sorted set socket aktif dengan expiry per socket     | TTL 60 detik, heartbeat 20 detik; P1                   |
 | `chat:rate:*`                           | Pembatas send/join/search dan abuse                   | Window sesuai kebijakan; P0                           |
 | Socket.IO Redis adapter channels        | Pub/sub antar instance                                | Dikelola adapter; P2                                  |
 
 Presence harus menangani banyak koneksi per user, crash worker, dan timeout heartbeat. Gunakan operasi atomik bila perlu; jangan memakai satu boolean online yang dihapus tiap disconnect. State Redis tidak dijadikan bukti keanggotaan conversation. Jika Redis gagal, tetapkan fail-safe untuk rate limit/security dan graceful degradation untuk presence.
+
+Pada Phase 6, typing dilacak per socket di proses API dengan TTL 8 detik. Presence menggunakan lease Redis yang diperbarui server, dan PostgreSQL menyimpan waktu terakhir socket terpantau. Jika proses berhenti mendadak, snapshot mengabaikan lease yang kedaluwarsa dan memakai aktivitas terakhir yang tercatat. Snapshot atau broadcast presence dibatasi ke lawan chat yang berbagi percakapan DIRECT, dengan `lastSeenAt: null` saat online.
 
 Queue `auth` dan `mail` tetap existing. Queue `notifications` P2 dapat membawa `messageId` dan `recipientId`, tanpa token atau isi pesan bila tidak diperlukan. Worker memeriksa apakah notifikasi masih relevan, menggunakan dedup/idempotency dan retry terbatas. Jika enqueue setelah commit gagal, definisikan rekonsiliasi/outbox sesuai kebutuhan produk. Redis untuk BullMQ gunakan konfigurasi persistensi dan `noeviction` yang sesuai; jangan biarkan eviction cache merusak job queue.
 
@@ -703,11 +706,20 @@ Validasi akhir: 29/29 API E2E, 29/29 unit test (9 suite), build, TypeScript, ESL
 
 ### Phase 6 — Messaging improvements (P1)
 
-- [ ] Reply, edit, soft delete/tombstone
-- [ ] Read receipt dan unread count
-- [ ] Typing indicator
-- [ ] Presence multi-device dan last seen
-- [ ] Testing update/read races, disconnect dan expiry
+- [x] Reply, edit, soft delete/tombstone
+- [x] Read receipt dan unread count
+- [x] Typing indicator
+- [x] Presence multi-device dan last seen
+- [x] Testing update/read races, disconnect dan expiry
+
+Kontrak implementasi Phase 6:
+
+- `PATCH /conversations/:id/messages/:messageId` menerima `{ content }`. `DELETE` pada path yang sama mengembalikan tombstone dan dapat diulang. Resource di luar izin pemanggil mengembalikan 404; edit pesan yang sudah dihapus mengembalikan 409. Tombstone tetap muncul pada posisi sequence semula dengan `content: null`. Objek `replyTo` berisi `id`, `senderId`, dan `deletedAt` dari target.
+- `POST /conversations/:id/read` menerima `{ sequence: "42" }`. Sequence harus merujuk pesan di conversation tersebut. Request yang lebih lama mengembalikan pointer terkini. List/detail conversation mengembalikan `readPointers: [{ userId, sequence }]` dan `unreadCount` untuk pemanggil. Pesan sendiri dan tombstone dikecualikan dari hitungan.
+- `typing:start` dan `typing:stop` memerlukan join conversation room terlebih dahulu. Event `typing:updated` diterima lawan chat yang sedang join.
+- Mutation pesan melalui socket memakai batas gabungan 30 send/edit/delete per user per menit. Typing memiliki batas terpisah 120 event per user per menit.
+
+Verifikasi 8 Desember 2026: 31/31 HTTP/WebSocket E2E dan 30/30 unit test lulus. Build, typecheck, startup smoke (1/1), Prisma validate, serta deploy/status migration pada PostgreSQL dan Redis terisolasi lulus. E2E mencakup edit/delete yang bersamaan, retry atas row lama dan tombstone, read pointer paralel, otorisasi, disconnect multi-device, dan snapshot presence setelah lease kedaluwarsa. Lint default lulus untuk file Phase 6. Lint seluruh API lulus dengan override `endOfLine: auto` karena file lama di checkout Windows memakai CRLF.
 
 ### Phase 7 — Group chat (P1)
 
@@ -766,9 +778,9 @@ Gunakan unit tests untuk business logic murni; integration tests dengan PostgreS
 | T30 | Spam event / payload oversized                                   | Rate limit / rejection; server stabil                          | Belum diuji |
 | T31 | Restart backend                                                  | Pesan tersimpan tetap tersedia                                 | Belum diuji |
 | T32 | Dua perangkat user B terhubung                                   | Keduanya dapat menerima event yang relevan                     | Belum diuji |
-| T33 | P1: edit/delete pesan orang lain                                 | Ditolak; DB tidak berubah                                      | Planned P1  |
-| T34 | P1: read pointer mundur atau sequence tidak valid                | Tidak memundurkan pointer; input invalid ditolak               | Planned P1  |
-| T35 | P1: disconnect satu dari dua socket                              | User tetap online selama socket lain aktif                     | Planned P1  |
+| T33 | P1: edit/delete pesan orang lain                                 | Ditolak; DB tidak berubah                                      | E2E otorisasi edit lulus; delete memakai pemeriksaan pemilik yang sama |
+| T34 | P1: read pointer mundur atau sequence tidak valid                | Tidak memundurkan pointer; input invalid ditolak               | E2E lulus |
+| T35 | P1: disconnect satu dari dua socket                              | User tetap online selama socket lain aktif                     | E2E lulus |
 | T36 | P1: member group dikeluarkan                                     | Tidak dapat read/send/receive event baru                       | Planned P1  |
 | T37 | P2: attachment nonmember/invalid file                            | Ditolak; tidak bocor akses file                                | Planned P2  |
 | T38 | P2: dua backend instances                                        | Broadcast lintas instance berfungsi; auth tetap diterapkan     | Planned P2  |
@@ -789,7 +801,9 @@ Sebuah fitur dianggap selesai apabila:
 
 P0 release gate: dua user terautentikasi dapat menemukan satu sama lain, membuat satu private conversation, mengirim/menerima pesan real-time, mengambil riwayat, dan memulihkan pesan setelah reconnect. Nonmember tidak boleh mengakses data chat. Release gate ini bukan pengganti security review atau deployment readiness untuk public production.
 
-## 17. Next action — mulai Users Module
+## 17. Catatan historis — awal Users Module
+
+Bagian ini mencatat instruksi awal Phase 2. Gunakan roadmap pada bagian 14 untuk tahap berikutnya.
 
 Jangan langsung membangun seluruh chat stack. Kerjakan satu milestone dalam satu waktu.
 
@@ -838,4 +852,4 @@ perbarui checklist PRD. Jangan menandai pengujian lulus jika belum dijalankan.
 
 ---
 
-**Checkpoint:** Authentication selesai berdasarkan konfirmasi pengembang. Berikutnya Users Module. Seluruh fitur chat masih planned sampai diperiksa dan diimplementasikan pada repository aktual.
+**Checkpoint:** Phase 6 menambahkan fitur messaging untuk private chat DIRECT. Group chat berada pada Phase 7.
