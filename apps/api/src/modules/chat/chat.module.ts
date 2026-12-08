@@ -6,10 +6,17 @@ import { MessagesModule } from '../messages/messages.module';
 import { ChatGateway } from './chat.gateway';
 import { ChatRateLimitService } from './chat-rate-limit.service';
 import { ChatTypingService } from './chat-typing.service';
+import { ConversationsModule } from '../conversations/conversations.module';
 import { ChatPresenceService } from './chat-presence.service';
 
 @Module({
-  imports: [AuthModule, JwtModule.register({}), MessagesModule, RedisModule],
+  imports: [
+    AuthModule,
+    JwtModule.register({}),
+    MessagesModule,
+    RedisModule,
+    ConversationsModule,
+  ],
   providers: [
     ChatGateway,
     ChatRateLimitService,

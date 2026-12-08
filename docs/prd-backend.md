@@ -8,8 +8,8 @@
 | Terakhir diperbarui | 8 Desember 2026                                             |
 | Scope               | Backend saja (`apps/api`)                                   |
 | Arsitektur          | Modular monolith dalam monorepo                             |
-| Checkpoint          | Phase 6 — Messaging improvements diimplementasikan           |
-| Tahap berjalan      | Phase 6 selesai; berikutnya Phase 7 — Group chat             |
+| Checkpoint          | Phase 7 — Group chat selesai                                 |
+| Tahap berjalan      | Berikutnya Phase 8 — Advanced backend                       |
 | Target MVP          | Private chat teks 1-to-1, persisten dan real-time           |
 | Status pengujian    | Lihat hasil aktual di catatan masing-masing fase               |
 
@@ -339,9 +339,11 @@ Semua endpoint chat/users membutuhkan autentikasi. Gunakan global prefix/version
 | POST   | `/conversations/:id/read`                                 | P1          | 200, 400, 401, 404                             |
 | POST   | `/conversations/group`                                    | P1          | 201, 400, 401, 429                             |
 | PATCH  | `/conversations/:id`                                      | P1 group    | 200, 400, 401, 403/404                         |
-| POST   | `/conversations/:id/members`                              | P1 group    | 200/201, 400, 401, 403/404                     |
+| POST   | `/conversations/:id/members`                              | P1 group    | 200, 400, 401, 403/404, 409                    |
+| PATCH  | `/conversations/:id/members/:userId`                      | P1 group    | 200, 400, 401, 403/404                         |
 | DELETE | `/conversations/:id/members/:userId`                      | P1 group    | 200, 401, 403/404                              |
-| POST   | `/conversations/:id/leave`                                | P1 group    | 200, 401, 404                                  |
+| POST   | `/conversations/:id/leave`                                | P1 group    | 200, 401, 404, 409                             |
+| POST   | `/conversations/:id/transfer-ownership`                   | P1 group    | 200, 400, 401, 403/404                         |
 | PATCH  | `/users/me/avatar`                                        | P2          | 200, 400, 401, 413, 415                        |
 | POST   | `/conversations/:id/attachments`                          | P2          | 201, 400, 401, 404, 413, 415                   |
 | GET    | `/conversations/:id/messages/search?q=...`                | P2          | 200, 400, 401, 404                             |
@@ -430,6 +432,8 @@ Namespace usulan `/chat`, konfigurasi path Socket.IO disesuaikan deployment. Gun
 | `typing:updated`                     | Server -> client                    | conversationId, userId, isTyping                      | P1   |
 | `presence:get`                       | Client -> server                    | conversationId / ACK berisi snapshot presence lawan chat | P1 |
 | `presence:updated`                   | Server -> client                    | userId, status, lastSeenAt (bila diizinkan)           | P1   |
+| `group:updated`                      | Server -> anggota aktif             | conversationId; ambil ulang detail group             | P1   |
+| `group:membership-revoked`           | Server -> user yang aksesnya dicabut | conversationId; hapus data group dari tampilan/cache | P1   |
 
 Contoh `message:send`:
 
@@ -723,11 +727,17 @@ Verifikasi 8 Desember 2026: 31/31 HTTP/WebSocket E2E dan 30/30 unit test lulus. 
 
 ### Phase 7 — Group chat (P1)
 
-- [ ] Create/update group, role OWNER/ADMIN/MEMBER
-- [ ] Add/remove members, leave, ownership transfer policy
-- [ ] Tentukan visibility history saat join/rejoin
-- [ ] Membership revocation pada sockets dan service
-- [ ] Test role, concurrency, read receipts dan permission boundary
+- [x] Create/update group, role OWNER/ADMIN/MEMBER
+- [x] Add/remove members, leave, ownership transfer policy
+- [x] Tentukan visibility history saat join/rejoin
+- [x] Membership revocation pada sockets dan service
+- [x] Test role, concurrency, read receipts dan permission boundary
+
+Group menerima sampai 100 anggota aktif. Nama 1–100 karakter setelah trim. `POST /conversations/group` menerima `{ name, memberIds }`, dan pembuat menjadi OWNER. OWNER dapat mengubah role anggota menjadi ADMIN/MEMBER dan transfer ownership ke anggota aktif lewat `{ userId }`. Setelah transfer, owner sebelumnya menjadi ADMIN. OWNER dan ADMIN dapat rename dan menambah anggota yang telah terverifikasi. ADMIN hanya dapat mengeluarkan MEMBER. OWNER harus mentransfer kepemilikan sebelum keluar. Penambahan anggota aktif dan pengeluaran anggota yang sudah tidak aktif mengembalikan `changed: false`.
+
+Setiap join atau rejoin mencatat `joinedAfterSequence` dari sequence saat itu. Anggota hanya melihat pesan dengan sequence lebih tinggi selama keanggotaan aktif, termasuk pada history, catch-up, preview, cursor daftar, read receipt, dan hitungan unread. REST dan Socket.IO menyembunyikan referensi reply yang berada di luar akses penerima. Detail/list GROUP mengembalikan `myRole`, role setiap peserta, dan `joinedAfterSequence`. Saat menerima `group:membership-revoked`, client harus menghapus data group dari cache lokal. Setelah ditambahkan kembali, lakukan fetch ulang dan join room baru. Presence tetap dibatasi pada percakapan DIRECT.
+
+Verifikasi Phase 7 pada PostgreSQL dan Redis terisolasi: 32/32 E2E HTTP/WebSocket, 30/30 unit test, build, typecheck, Prisma validate, migration deploy/status, dan startup smoke 1/1 lulus. Lint default file Phase 7 lulus dan lint seluruh API lulus dengan override `endOfLine: auto` untuk checkout Windows. E2E mencakup transfer owner paralel, add member paralel, batas history dan cursor, redaksi reply, read sequence yang tidak terlihat, serta race join/send dengan pencabutan akses pada dua socket. Regresi DIRECT Phase 6 lulus.
 
 ### Phase 8 — Advanced backend (P2)
 
@@ -781,7 +791,7 @@ Gunakan unit tests untuk business logic murni; integration tests dengan PostgreS
 | T33 | P1: edit/delete pesan orang lain                                 | Ditolak; DB tidak berubah                                      | E2E otorisasi edit lulus; delete memakai pemeriksaan pemilik yang sama |
 | T34 | P1: read pointer mundur atau sequence tidak valid                | Tidak memundurkan pointer; input invalid ditolak               | E2E lulus |
 | T35 | P1: disconnect satu dari dua socket                              | User tetap online selama socket lain aktif                     | E2E lulus |
-| T36 | P1: member group dikeluarkan                                     | Tidak dapat read/send/receive event baru                       | Planned P1  |
+| T36 | P1: member group dikeluarkan                                     | Tidak dapat read/send/receive event baru                       | E2E lulus pada dua socket, termasuk race join/send |
 | T37 | P2: attachment nonmember/invalid file                            | Ditolak; tidak bocor akses file                                | Planned P2  |
 | T38 | P2: dua backend instances                                        | Broadcast lintas instance berfungsi; auth tetap diterapkan     | Planned P2  |
 
@@ -852,4 +862,4 @@ perbarui checklist PRD. Jangan menandai pengujian lulus jika belum dijalankan.
 
 ---
 
-**Checkpoint:** Phase 6 menambahkan fitur messaging untuk private chat DIRECT. Group chat berada pada Phase 7.
+**Checkpoint:** Phase 7 menyelesaikan group chat pada satu instance API. Scaling lintas instance berada pada Phase 8.

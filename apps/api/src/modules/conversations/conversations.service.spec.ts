@@ -177,6 +177,14 @@ describe('ConversationsService', () => {
   });
 
   it('lists only the caller conversations with public participants and stable paging', async () => {
+    transactionClient.$queryRaw.mockResolvedValueOnce([
+      { id: conversationId, createdAt, lastMessageAt: null },
+      {
+        id: '00000000-0000-4000-8000-000000000004',
+        createdAt,
+        lastMessageAt: null,
+      },
+    ]);
     prisma.conversation.findMany.mockResolvedValue([
       {
         id: conversationId,
@@ -197,29 +205,13 @@ describe('ConversationsService', () => {
         ],
         messages: [],
       },
-      {
-        id: '00000000-0000-4000-8000-000000000004',
-        type: 'DIRECT',
-        name: null,
-        lastSequence: 0n,
-        lastMessageAt: null,
-        createdAt,
-        members: [],
-        messages: [],
-      },
     ]);
 
     const result = await conversations.listConversations(userId, 1, undefined);
 
     expect(prisma.conversation.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { members: { some: { userId } } },
-        take: 2,
-        orderBy: [
-          { lastMessageAt: { sort: 'desc', nulls: 'last' } },
-          { createdAt: 'desc' },
-          { id: 'desc' },
-        ],
+        where: { id: { in: [conversationId] } },
       }),
     );
     expect(result.items).toEqual([
@@ -250,7 +242,7 @@ describe('ConversationsService', () => {
       expect.objectContaining({
         where: {
           id: conversationId,
-          members: { some: { userId } },
+          members: { some: { userId, leftAt: null } },
         },
       }),
     );

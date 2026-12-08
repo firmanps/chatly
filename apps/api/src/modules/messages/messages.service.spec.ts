@@ -16,6 +16,8 @@ type MessageRecord = {
   sequence: bigint;
   type: 'TEXT';
   content: string | null;
+  replyToId: string | null;
+  replyTo: null;
   createdAt: Date;
 };
 
@@ -33,6 +35,8 @@ function message(sequence: bigint): MessageRecord {
     sequence,
     type: 'TEXT',
     content: 'hello',
+    replyToId: null,
+    replyTo: null,
     createdAt,
   };
 }
@@ -40,9 +44,10 @@ function message(sequence: bigint): MessageRecord {
 describe('MessagesService', () => {
   let messages: MessagesService;
   const transactionClient = {
+    $queryRaw: jest.fn().mockResolvedValue([]),
     conversationMember: {
       findUnique: jest.fn<
-        Promise<{ id: string } | null>,
+        Promise<{ id: string; joinedAfterSequence: bigint } | null>,
         [Prisma.ConversationMemberFindUniqueArgs]
       >(),
     },
@@ -58,6 +63,10 @@ describe('MessagesService', () => {
         [Prisma.MessageFindUniqueArgs]
       >(),
       create: jest.fn<Promise<MessageRecord>, [Prisma.MessageCreateArgs]>(),
+      findMany: jest.fn<
+        Promise<MessageRecord[]>,
+        [Prisma.MessageFindManyArgs]
+      >(),
     },
   };
   const transaction = jest.fn(
@@ -70,10 +79,7 @@ describe('MessagesService', () => {
     },
     message: {
       findUnique: transactionClient.message.findUnique,
-      findMany: jest.fn<
-        Promise<MessageRecord[]>,
-        [Prisma.MessageFindManyArgs]
-      >(),
+      findMany: transactionClient.message.findMany,
     },
     $transaction: transaction,
   };
@@ -93,6 +99,7 @@ describe('MessagesService', () => {
   it('creates a message and advances the conversation counter in one transaction', async () => {
     transactionClient.conversationMember.findUnique.mockResolvedValue({
       id: 'member-id',
+      joinedAfterSequence: 0n,
     });
     transactionClient.message.findUnique.mockResolvedValue(null);
     transactionClient.conversation.update
@@ -125,6 +132,7 @@ describe('MessagesService', () => {
   it('returns an identical retry without allocating another sequence', async () => {
     transactionClient.conversationMember.findUnique.mockResolvedValue({
       id: 'member-id',
+      joinedAfterSequence: 0n,
     });
     transactionClient.message.findUnique.mockResolvedValue(message(7n));
 
@@ -141,6 +149,7 @@ describe('MessagesService', () => {
   it('rejects reusing a message ID with different content', async () => {
     transactionClient.conversationMember.findUnique.mockResolvedValue({
       id: 'member-id',
+      joinedAfterSequence: 0n,
     });
     transactionClient.message.findUnique.mockResolvedValue(message(7n));
 
@@ -168,6 +177,7 @@ describe('MessagesService', () => {
     transaction.mockImplementationOnce(() => Promise.reject(uniqueError));
     transactionClient.conversationMember.findUnique.mockResolvedValue({
       id: 'member-id',
+      joinedAfterSequence: 0n,
     });
     transactionClient.message.findUnique.mockResolvedValue(message(9n));
 
@@ -192,6 +202,7 @@ describe('MessagesService', () => {
   it('pages history by an exclusive descending sequence cursor', async () => {
     transactionClient.conversationMember.findUnique.mockResolvedValue({
       id: 'member-id',
+      joinedAfterSequence: 0n,
     });
     prisma.message.findMany.mockResolvedValue([
       message(3n),
@@ -211,7 +222,7 @@ describe('MessagesService', () => {
     });
     expect(prisma.message.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { conversationId, sequence: { lt: 4n } },
+        where: { conversationId, sequence: { gt: 0n, lt: 4n } },
         orderBy: { sequence: 'desc' },
         take: 3,
       }),
@@ -221,6 +232,7 @@ describe('MessagesService', () => {
   it('pages catch-up in ascending order and rejects invalid cursors', async () => {
     transactionClient.conversationMember.findUnique.mockResolvedValue({
       id: 'member-id',
+      joinedAfterSequence: 0n,
     });
     prisma.message.findMany.mockResolvedValue([
       message(5n),
@@ -240,7 +252,7 @@ describe('MessagesService', () => {
     });
     expect(prisma.message.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { conversationId, sequence: { gt: 4n } },
+        where: { conversationId, sequence: { gt: 4n, lt: undefined } },
         orderBy: { sequence: 'asc' },
         take: 3,
       }),

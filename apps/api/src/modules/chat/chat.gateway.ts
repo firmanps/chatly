@@ -47,6 +47,14 @@ import {
   type PresenceView,
 } from './chat-presence.service';
 import { ChatTypingService } from './chat-typing.service';
+import {
+  lockGroup,
+  requireActiveMember,
+} from '../conversations/conversation-access';
+import {
+  GroupEventsService,
+  type GroupChange,
+} from '../conversations/group-events.service';
 
 const maximumSocketPayloadBytes = 16 * 1024;
 const maximumTimeoutMs = 2_147_483_647;
@@ -142,6 +150,7 @@ export class ChatGateway
   private readonly expiryTimers = new WeakMap<Socket, NodeJS.Timeout>();
   private unsubscribeRevocations: (() => void) | undefined;
   private unsubscribeMessages: (() => void) | undefined;
+  private unsubscribeGroups: (() => void) | undefined;
 
   constructor(
     private readonly jwt: JwtService,
@@ -154,6 +163,7 @@ export class ChatGateway
     private readonly events: MessageEventsService,
     private readonly typing: ChatTypingService,
     private readonly presence: ChatPresenceService,
+    private readonly groups: GroupEventsService,
   ) {}
 
   afterInit(namespace: Namespace): void {
@@ -164,6 +174,13 @@ export class ChatGateway
       );
     });
     this.presence.subscribe((presence) => this.broadcastPresence(presence));
+    this.unsubscribeGroups = this.groups.subscribe(async (change) => {
+      try {
+        await this.applyGroupChange(change);
+      } catch {
+        this.logger.warn('Group change broadcast failed');
+      }
+    });
     namespace.use((socket, next) => {
       void this.authenticate(socket).then(
         () => next(),
@@ -225,6 +242,7 @@ export class ChatGateway
   onModuleDestroy(): void {
     this.unsubscribeRevocations?.();
     this.unsubscribeMessages?.();
+    this.unsubscribeGroups?.();
   }
 
   @SubscribeMessage('conversation:join')
@@ -237,19 +255,13 @@ export class ChatGateway
       const identity = await this.assertActive(socket);
       const { conversationId } = validatePayload(ConversationRoomDto, payload);
       await this.rateLimit.checkJoin(identity.userId);
-      const membership = await this.prisma.conversationMember.findUnique({
-        where: {
-          conversationId_userId: {
-            conversationId,
-            userId: identity.userId,
-          },
-        },
-        select: { id: true },
+      await this.prisma.$transaction(async (transaction) => {
+        await lockGroup(transaction, conversationId, 'read');
+        await requireActiveMember(transaction, conversationId, identity.userId);
+        if (!socket.connected)
+          throw new UnauthorizedException('Session disconnected');
+        await socket.join(conversationRoom(conversationId));
       });
-      if (!membership)
-        throw new UnauthorizedException('Conversation not found');
-
-      await socket.join(conversationRoom(conversationId));
       this.ack(ack, { success: true });
     } catch (error: unknown) {
       this.ack(ack, this.toAckError(error));
@@ -434,15 +446,15 @@ export class ChatGateway
       const { conversationId } = validatePayload(ConversationRoomDto, payload);
       const id = conversationId.toLowerCase();
       await this.rateLimit.checkTyping(userId);
-      const member = await this.prisma.conversationMember.findUnique({
-        where: { conversationId_userId: { conversationId: id, userId } },
-        select: { id: true },
+      await this.prisma.$transaction(async (transaction) => {
+        await lockGroup(transaction, id, 'read');
+        await requireActiveMember(transaction, id, userId);
+        if (!socket.rooms.has(conversationRoom(id)))
+          throw new NotFoundException('Conversation not found');
+        if (active)
+          this.typing.start(socket.id, id, userId, this.publishTyping);
+        else this.typing.stop(socket.id, id, userId, this.publishTyping);
       });
-      if (!member || !socket.rooms.has(conversationRoom(id))) {
-        throw new NotFoundException('Conversation not found');
-      }
-      if (active) this.typing.start(socket.id, id, userId, this.publishTyping);
-      else this.typing.stop(socket.id, id, userId, this.publishTyping);
       this.ack(ack, { success: true });
     } catch (error: unknown) {
       this.ack(ack, this.toAckError(error));
@@ -454,32 +466,124 @@ export class ChatGateway
     userId: string,
     isTyping: boolean,
   ) => {
-    this.namespace
-      .to(conversationRoom(conversationId))
-      .except(userRoom(userId))
-      .emit('typing:updated', { conversationId, userId, isTyping });
+    void this.broadcastTyping(conversationId, userId, isTyping).catch(() =>
+      this.logger.warn('Chat typing broadcast failed'),
+    );
   };
+
+  private async broadcastTyping(
+    conversationId: string,
+    userId: string,
+    isTyping: boolean,
+  ) {
+    await this.prisma.$transaction(async (transaction) => {
+      await lockGroup(transaction, conversationId, 'read');
+      const members = await transaction.conversationMember.findMany({
+        where: { conversationId, leftAt: null },
+        select: { userId: true },
+      });
+      if (isTyping && !members.some((member) => member.userId === userId))
+        return;
+      const peers = new Set(
+        members
+          .filter((member) => member.userId !== userId)
+          .map((member) => member.userId),
+      );
+      const room = conversationRoom(conversationId);
+      const sockets = [
+        ...(this.namespace.adapter.rooms.get(room) ?? []),
+      ].filter((id) => {
+        const socket = this.namespace.sockets.get(id);
+        return socket && peers.has(this.identities.get(socket)?.userId ?? '');
+      });
+      if (sockets.length)
+        this.namespace
+          .to(sockets)
+          .emit('typing:updated', { conversationId, userId, isTyping });
+    });
+  }
+
+  private async applyGroupChange({
+    conversationId,
+    revokedUserId,
+  }: GroupChange) {
+    if (revokedUserId) {
+      const room = userRoom(revokedUserId);
+      this.namespace.in(room).socketsLeave(conversationRoom(conversationId));
+      for (const socketId of this.namespace.adapter.rooms.get(room) ?? []) {
+        this.typing.stop(
+          socketId,
+          conversationId,
+          revokedUserId,
+          this.publishTyping,
+        );
+      }
+      this.namespace
+        .to(room)
+        .emit('group:membership-revoked', { conversationId });
+    }
+    await this.prisma.$transaction(async (transaction) => {
+      await lockGroup(transaction, conversationId, 'read');
+      const members = await transaction.conversationMember.findMany({
+        where: { conversationId, leftAt: null },
+        select: { userId: true },
+      });
+      if (members.length)
+        this.namespace
+          .to(members.map(({ userId }) => userRoom(userId)))
+          .emit('group:updated', { conversationId });
+    });
+  }
 
   private async broadcastMessageEvent({
     name,
     data,
   }: MessageEvent): Promise<void> {
-    const members = await this.prisma.conversationMember.findMany({
-      where: { conversationId: data.conversationId },
-      select: { userId: true },
-    });
-    if (!members.length) return;
-    const target = this.namespace.to(
-      members.map(({ userId }) => userRoom(userId)),
-    );
-    target.emit(name, data);
-    if (name === 'message:new' && 'createdAt' in data) {
-      target.emit('conversation:updated', {
-        conversationId: data.conversationId,
-        lastMessageAt: data.createdAt,
-        lastSequence: data.sequence,
+    const { conversationId } = data;
+    await this.prisma.$transaction(async (transaction) => {
+      const group = await lockGroup(transaction, conversationId, 'read');
+      const sequence = BigInt(data.sequence);
+      const members = await transaction.conversationMember.findMany({
+        where: {
+          conversationId,
+          leftAt: null,
+          joinedAfterSequence: { lt: sequence },
+        },
+        select: { userId: true, joinedAfterSequence: true },
       });
-    }
+      if (
+        'userId' in data &&
+        !members.some(({ userId }) => userId === data.userId)
+      )
+        return;
+      const reply =
+        group && 'replyToId' in data && data.replyToId
+          ? await transaction.message.findUnique({
+              where: { id: data.replyToId },
+              select: { sequence: true, deletedAt: true },
+            })
+          : null;
+      for (const member of members) {
+        const target = this.namespace.to(userRoom(member.userId));
+        const payload =
+          reply && 'replyTo' in data && data.replyTo
+            ? reply.sequence <= member.joinedAfterSequence
+              ? { ...data, replyTo: null, replyToId: null }
+              : {
+                  ...data,
+                  replyTo: { ...data.replyTo, deletedAt: reply.deletedAt },
+                }
+            : data;
+        target.emit(name, payload);
+        if (name === 'message:new' && 'createdAt' in data) {
+          target.emit('conversation:updated', {
+            conversationId,
+            lastMessageAt: data.createdAt,
+            lastSequence: data.sequence,
+          });
+        }
+      }
+    });
   }
 
   private async broadcastPresence(presence: PresenceView): Promise<void> {
