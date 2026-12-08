@@ -52,6 +52,8 @@ enum ConversationType {
 
 enum ConversationRole {
   MEMBER
+  ADMIN
+  OWNER
 }
 
 enum MessageType {
@@ -105,12 +107,14 @@ model Conversation {
 }
 
 model ConversationMember {
-  id               String           @id @default(uuid()) @db.Uuid
-  conversationId   String           @map("conversation_id") @db.Uuid
-  userId           String           @map("user_id") @db.Uuid
-  role             ConversationRole @default(MEMBER)
-  lastReadSequence BigInt           @default(0) @map("last_read_sequence")
-  joinedAt         DateTime         @default(now()) @map("joined_at") @db.Timestamptz(3)
+  id                  String           @id @default(uuid()) @db.Uuid
+  conversationId      String           @map("conversation_id") @db.Uuid
+  userId              String           @map("user_id") @db.Uuid
+  role                ConversationRole @default(MEMBER)
+  lastReadSequence    BigInt           @default(0) @map("last_read_sequence")
+  joinedAt            DateTime         @default(now()) @map("joined_at") @db.Timestamptz(3)
+  leftAt              DateTime?        @map("left_at") @db.Timestamptz(3)
+  joinedAfterSequence BigInt           @default(0) @map("joined_after_sequence")
 
   conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Restrict)
   user         User         @relation(fields: [userId], references: [id], onDelete: Restrict)

@@ -1203,6 +1203,269 @@ void describe('Registration and local login (e2e)', () => {
     assert.equal(page.data.hasMore, false);
   });
 
+  void it('enforces group roles, history boundaries and multi-device membership revocation', async () => {
+    const owner = await verifiedAccount();
+    const admin = await verifiedAccount();
+    const member = await verifiedAccount();
+    const ownerSession = await newSession(owner.email);
+    const adminSession = await newSession(admin.email);
+    const memberSession = await newSession(member.email);
+    const csrf = (access: string) => ({
+      Cookie: `accessToken=${access}`,
+      'X-CSRF-Protection': '1',
+    });
+    await createDirect(memberSession.access, admin.id).expect(201);
+    const created = await request(server)
+      .post('/conversations/group')
+      .set(csrf(ownerSession.access))
+      .send({ name: 'Study group', memberIds: [admin.id] })
+      .expect(201);
+    const { id } = (created.body as { data: { id: string } }).data;
+    const root = `/conversations/${id}`;
+    const detail = (access: string) =>
+      request(server).get(root).set(csrf(access));
+    const add = (access: string) =>
+      request(server)
+        .post(`${root}/members`)
+        .set(csrf(access))
+        .send({ userId: member.id });
+    const transfer = (userId: string) =>
+      request(server)
+        .post(`${root}/transfer-ownership`)
+        .set(csrf(ownerSession.access))
+        .send({ userId });
+    const mark = (sequence: string) =>
+      request(server)
+        .post(`${root}/read`)
+        .set(csrf(memberSession.access))
+        .send({ sequence });
+    const room = { conversationId: id };
+
+    await add(adminSession.access).expect(403);
+    await detail(memberSession.access).expect(404);
+    await request(server)
+      .post(`${root}/leave`)
+      .set(csrf(ownerSession.access))
+      .expect(409);
+    await request(server)
+      .patch(`${root}/members/${admin.id}`)
+      .set(csrf(ownerSession.access))
+      .send({ role: 'ADMIN' })
+      .expect(200);
+    await request(server)
+      .patch(root)
+      .set(csrf(adminSession.access))
+      .send({ name: 'Renamed' })
+      .expect(200);
+    await request(server)
+      .delete(`${root}/members/${owner.id}`)
+      .set(csrf(adminSession.access))
+      .expect(403);
+    const old = await sendMessage(
+      ownerSession.access,
+      id,
+      randomUUID(),
+      'Before join',
+    ).expect(201);
+    const oldId = (old.body as { data: { id: string } }).data.id;
+    const attempts = await Promise.all([
+      add(adminSession.access).expect(200),
+      add(adminSession.access).expect(200),
+    ]);
+    const changedFlags = attempts.map(
+      ({ body }) => (body as { data: { changed: boolean } }).data.changed,
+    );
+    assert.deepEqual(changedFlags.sort(), [false, true]);
+    assert.equal(
+      await prisma.conversationMember.count({
+        where: { conversationId: id, userId: member.id },
+      }),
+      1,
+    );
+    const joined = (await detail(memberSession.access).expect(200)).body as {
+      data: {
+        lastMessage: unknown;
+        lastMessageAt: unknown;
+        unreadCount: number;
+        myRole: string;
+        joinedAfterSequence: string;
+      };
+    };
+    assert.equal(joined.data.myRole, 'MEMBER');
+    assert.equal(joined.data.joinedAfterSequence, '1');
+    assert.equal(joined.data.lastMessage, null);
+    assert.equal(joined.data.lastMessageAt, null);
+    assert.equal(joined.data.unreadCount, 0);
+    const firstPage = (
+      await request(server)
+        .get('/conversations')
+        .set(csrf(memberSession.access))
+        .query({ limit: 1 })
+        .expect(200)
+    ).body as {
+      data: { items: { id: string }[]; nextCursor: string };
+    };
+    assert.equal(firstPage.data.items[0]?.id, id);
+    const cursor = JSON.parse(
+      Buffer.from(firstPage.data.nextCursor, 'base64url').toString(),
+    ) as {
+      lastMessageAt: string | null;
+    };
+    assert.equal(cursor.lastMessageAt, null);
+    const secondPage = (
+      await request(server)
+        .get('/conversations')
+        .set(csrf(memberSession.access))
+        .query({ limit: 1, cursor: firstPage.data.nextCursor })
+        .expect(200)
+    ).body as {
+      data: { items: { type: string }[] };
+    };
+    assert.equal(secondPage.data.items[0]?.type, 'DIRECT');
+    await mark('1').expect(400);
+
+    const device1 = await connectChat(memberSession.access);
+    const sockets = [device1];
+    try {
+      const device2 = await connectChat(memberSession.access);
+      sockets.push(device2);
+      for (const socket of sockets)
+        assert.ok((await chatAck(socket, 'conversation:join', room)).success);
+      const received = nextChatEvent<{
+        replyToId: string | null;
+        replyTo: unknown;
+      }>(device1, 'message:new');
+      await request(server)
+        .post(`${root}/messages`)
+        .set(csrf(ownerSession.access))
+        .send({
+          clientMessageId: randomUUID(),
+          content: 'Reply after join',
+          replyToId: oldId,
+        })
+        .expect(201);
+      const wire = await received;
+      assert.equal(wire.replyTo, null);
+      assert.equal(wire.replyToId, null);
+      const history = (await readMessages(memberSession.access, id).expect(200))
+        .body as {
+        data: { items: { sequence: string; replyToId: string | null }[] };
+      };
+      assert.deepEqual(
+        history.data.items.map(({ sequence, replyToId }) => ({
+          sequence,
+          replyToId,
+        })),
+        [{ sequence: '2', replyToId: null }],
+      );
+      const userMessage = {
+        ...room,
+        clientMessageId: randomUUID(),
+        content: 'From first membership',
+      };
+      const sent = await chatAck(device1, 'message:send', userMessage);
+      assert.ok(sent.success);
+      const sentId = sent.data?.id;
+      assert.ok(typeof sentId === 'string');
+      const revoke1 = nextChatEvent(device1, 'group:membership-revoked');
+      const revoke2 = nextChatEvent(device2, 'group:membership-revoked');
+      const racingMessageId = randomUUID();
+      const [remove, , racingSend] = await Promise.all([
+        request(server)
+          .delete(`${root}/members/${member.id}`)
+          .set(csrf(adminSession.access))
+          .expect(200),
+        chatAck(device2, 'conversation:join', room),
+        chatAck(device1, 'message:send', {
+          ...userMessage,
+          clientMessageId: racingMessageId,
+        }),
+      ]);
+      assert.equal(remove.status, 200);
+      await Promise.all([revoke1, revoke2]);
+      assert.equal(
+        await prisma.message.count({
+          where: { conversationId: id, clientMessageId: racingMessageId },
+        }),
+        racingSend.success ? 1 : 0,
+      );
+      await readMessages(memberSession.access, id).expect(404);
+      await detail(memberSession.access).expect(404);
+      await mark('2').expect(404);
+      assert.equal(
+        (
+          await chatAck(device2, 'message:send', {
+            ...userMessage,
+            clientMessageId: randomUUID(),
+          })
+        ).success,
+        false,
+      );
+      assert.equal(
+        (await chatAck(device1, 'typing:start', room)).success,
+        false,
+      );
+
+      let leaked = false;
+      for (const socket of sockets)
+        socket.once('message:new', () => {
+          leaked = true;
+        });
+      const ownerSocket = await connectChat(ownerSession.access);
+      sockets.push(ownerSocket);
+      const ownerEvent = nextChatEvent(ownerSocket, 'message:new');
+      await sendMessage(
+        ownerSession.access,
+        id,
+        randomUUID(),
+        'While absent',
+      ).expect(201);
+      await ownerEvent;
+      assert.equal(leaked, false);
+      await add(adminSession.access).expect(200);
+      const bounded = (
+        await readMessages(memberSession.access, id, {
+          afterSequence: '0',
+        }).expect(200)
+      ).body as {
+        data: { items: unknown[] };
+      };
+      assert.deepEqual(bounded.data.items, []);
+      await request(server)
+        .patch(`${root}/messages/${sentId}`)
+        .set(csrf(memberSession.access))
+        .send({ content: 'Cannot edit from an old period' })
+        .expect(404);
+      const replay = await chatAck(device2, 'message:send', userMessage);
+      assert.ok(!replay.success);
+      assert.equal(replay.code, 'MESSAGE_IDEMPOTENCY_CONFLICT');
+      assert.equal(
+        (await chatAck(device1, 'typing:start', room)).success,
+        false,
+      );
+      assert.ok((await chatAck(device1, 'conversation:join', room)).success);
+      assert.ok((await chatAck(device1, 'typing:start', room)).success);
+      const checks = await Promise.all([
+        transfer(admin.id),
+        transfer(member.id),
+      ]);
+      assert.deepEqual(checks.map(({ status }) => status).sort(), [200, 403]);
+      assert.equal(
+        await prisma.conversationMember.count({
+          where: { conversationId: id, leftAt: null, role: 'OWNER' },
+        }),
+        1,
+      );
+      await request(server)
+        .post(`${root}/leave`)
+        .set(csrf(ownerSession.access))
+        .expect(200);
+      await detail(ownerSession.access).expect(404);
+    } finally {
+      for (const socket of sockets) socket.disconnect();
+    }
+  });
+
   void it('keeps replies, tombstones, retries and concurrent read receipts consistent', async () => {
     const sender = await verifiedAccount();
     const recipient = await verifiedAccount();
