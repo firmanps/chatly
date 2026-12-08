@@ -13,7 +13,9 @@ model User {
   email           String    @unique @db.VarChar(254)
   password        String?   @db.VarChar(255)
   avatar          String?   @db.Text
+  avatarAssetId   String?   @unique @map("avatar_asset_id") @db.Uuid
   emailVerifiedAt DateTime? @map("email_verified_at")
+  lastSeenAt      DateTime? @map("last_seen_at") @db.Timestamptz(3)
   createdAt       DateTime  @default(now()) @map("created_at")
   updatedAt       DateTime  @updatedAt @map("updated_at")
 
@@ -22,6 +24,8 @@ model User {
   passwordReset           PasswordReset?
   conversationMemberships ConversationMember[]
   messages                Message[]
+  avatarAsset             MediaAsset?          @relation(fields: [avatarAssetId], references: [id], onDelete: Restrict)
+  notifications           Notification[]
 
   @@map("users")
 }
@@ -51,10 +55,19 @@ enum ConversationType {
 
 enum ConversationRole {
   MEMBER
+  ADMIN
+  OWNER
 }
 
 enum MessageType {
   TEXT
+  IMAGE
+}
+
+enum MediaState {
+  PENDING
+  ACTIVE
+  DELETING
 }
 
 model OAuthAccounts {
@@ -104,12 +117,14 @@ model Conversation {
 }
 
 model ConversationMember {
-  id               String           @id @default(uuid()) @db.Uuid
-  conversationId   String           @map("conversation_id") @db.Uuid
-  userId           String           @map("user_id") @db.Uuid
-  role             ConversationRole @default(MEMBER)
-  lastReadSequence BigInt           @default(0) @map("last_read_sequence")
-  joinedAt         DateTime         @default(now()) @map("joined_at") @db.Timestamptz(3)
+  id                  String           @id @default(uuid()) @db.Uuid
+  conversationId      String           @map("conversation_id") @db.Uuid
+  userId              String           @map("user_id") @db.Uuid
+  role                ConversationRole @default(MEMBER)
+  lastReadSequence    BigInt           @default(0) @map("last_read_sequence")
+  joinedAt            DateTime         @default(now()) @map("joined_at") @db.Timestamptz(3)
+  leftAt              DateTime?        @map("left_at") @db.Timestamptz(3)
+  joinedAfterSequence BigInt           @default(0) @map("joined_after_sequence")
 
   conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Restrict)
   user         User         @relation(fields: [userId], references: [id], onDelete: Restrict)
@@ -120,19 +135,70 @@ model ConversationMember {
 }
 
 model Message {
-  id              String      @id @default(uuid()) @db.Uuid
-  conversationId  String      @map("conversation_id") @db.Uuid
-  senderId        String      @map("sender_id") @db.Uuid
-  clientMessageId String      @map("client_message_id") @db.Uuid
-  sequence        BigInt
-  type            MessageType @default(TEXT)
-  content         String?     @db.Text
-  createdAt       DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  id                  String      @id @default(uuid()) @db.Uuid
+  conversationId      String      @map("conversation_id") @db.Uuid
+  senderId            String      @map("sender_id") @db.Uuid
+  clientMessageId     String      @map("client_message_id") @db.Uuid
+  sequence            BigInt
+  type                MessageType @default(TEXT)
+  content             String?     @db.Text
+  createdAt           DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  replyToId           String?     @map("reply_to_id") @db.Uuid
+  editedAt            DateTime?   @map("edited_at") @db.Timestamptz(3)
+  deletedAt           DateTime?   @map("deleted_at") @db.Timestamptz(3)
+  originalPayloadHash String?     @map("original_payload_hash") @db.VarChar(64)
+  notificationPending Boolean     @default(false) @map("notification_pending")
 
-  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Restrict)
-  sender       User         @relation(fields: [senderId], references: [id], onDelete: Restrict)
+  conversation  Conversation   @relation(fields: [conversationId], references: [id], onDelete: Restrict)
+  sender        User           @relation(fields: [senderId], references: [id], onDelete: Restrict)
+  replyTo       Message?       @relation("MessageReplies", fields: [replyToId], references: [id], onDelete: Restrict)
+  replies       Message[]      @relation("MessageReplies")
+  attachment    Attachment?
+  notifications Notification[]
 
   @@unique([conversationId, sequence], map: "messages_conversation_id_sequence_key")
   @@unique([conversationId, senderId, clientMessageId], map: "messages_conversation_id_sender_id_client_message_id_key")
   @@map("messages")
+}
+
+model MediaAsset {
+  id           String      @id @default(uuid()) @db.Uuid
+  publicId     String      @unique @map("public_id") @db.Text
+  restricted   Boolean
+  state        MediaState  @default(PENDING)
+  cleanupAfter DateTime?   @map("cleanup_after") @db.Timestamptz(3)
+  avatar       User?
+  attachment   Attachment?
+
+  @@index([cleanupAfter])
+  @@map("media_assets")
+}
+
+model Attachment {
+  id        String  @id @default(uuid()) @db.Uuid
+  messageId String  @unique @map("message_id") @db.Uuid
+  assetId   String? @unique @map("asset_id") @db.Uuid
+  mimeType  String  @map("mime_type") @db.VarChar(50)
+  sizeBytes Int     @map("size_bytes")
+  width     Int
+  height    Int
+
+  message Message     @relation(fields: [messageId], references: [id], onDelete: Restrict)
+  asset   MediaAsset? @relation(fields: [assetId], references: [id], onDelete: Restrict)
+
+  @@map("attachments")
+}
+
+model Notification {
+  id        String    @id @default(uuid()) @db.Uuid
+  messageId String    @map("message_id") @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  readAt    DateTime? @map("read_at") @db.Timestamptz(3)
+  message   Message   @relation(fields: [messageId], references: [id], onDelete: Restrict)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@unique([messageId, userId])
+  @@index([userId, createdAt(sort: Desc), id(sort: Desc)])
+  @@map("notifications")
 }

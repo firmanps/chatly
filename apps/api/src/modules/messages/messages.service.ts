@@ -4,9 +4,17 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { createHash } from 'node:crypto';
 import { Prisma } from '../../generated/prisma/client';
-import type { Message } from '../../generated/prisma/client';
 import { PrismaService } from '../../infrastructure/prisma/prisma.service';
+import {
+  activateAsset,
+  retireAsset,
+} from '../../infrastructure/storage/media-asset-state';
+import {
+  lockGroup,
+  requireActiveMember,
+} from '../conversations/conversation-access';
 
 const messageSelect = {
   id: true,
@@ -17,10 +25,54 @@ const messageSelect = {
   type: true,
   content: true,
   createdAt: true,
+  editedAt: true,
+  deletedAt: true,
+  replyToId: true,
+  replyTo: {
+    select: { id: true, senderId: true, deletedAt: true, sequence: true },
+  },
+  attachment: {
+    select: {
+      id: true,
+      assetId: true,
+      mimeType: true,
+      sizeBytes: true,
+      width: true,
+      height: true,
+    },
+  },
 } satisfies Prisma.MessageSelect;
 
 type MessageRow = Prisma.MessageGetPayload<{ select: typeof messageSelect }>;
-type MessageView = Omit<Message, 'sequence'> & { sequence: string };
+export type MessageView = Omit<
+  MessageRow,
+  'sequence' | 'replyTo' | 'attachment'
+> & {
+  sequence: string;
+  replyTo: Omit<NonNullable<MessageRow['replyTo']>, 'sequence'> | null;
+  attachment?:
+    | (Omit<NonNullable<MessageRow['attachment']>, 'assetId'> & { url: string })
+    | null;
+};
+const retrySelect = { ...messageSelect, originalPayloadHash: true };
+
+function payloadHash(content: string | null, replyToId: string | null) {
+  return createHash('sha256')
+    .update(JSON.stringify([content, replyToId]))
+    .digest('hex');
+}
+
+export interface ImageAttachmentInput {
+  assetId: string;
+  mimeType: string;
+  sizeBytes: number;
+  width: number;
+  height: number;
+}
+
+type SendPayload =
+  | { type: 'TEXT'; content: string }
+  | { type: 'IMAGE'; fingerprint: string; attachment: ImageAttachmentInput };
 
 export interface SendMessageResult {
   message: MessageView;
@@ -44,28 +96,115 @@ export class MessagesService {
     senderId: string,
     clientMessageId: string,
     content: string,
+    replyToId?: string,
   ): Promise<SendMessageResult> {
+    return this.persistMessage(
+      conversationId,
+      senderId,
+      clientMessageId,
+      { type: 'TEXT', content },
+      replyToId,
+    );
+  }
+
+  async sendImage(
+    conversationId: string,
+    senderId: string,
+    clientMessageId: string,
+    fingerprint: string,
+    attachment: ImageAttachmentInput,
+    replyToId?: string,
+  ) {
+    return this.persistMessage(
+      conversationId,
+      senderId,
+      clientMessageId,
+      { type: 'IMAGE', fingerprint, attachment },
+      replyToId,
+    );
+  }
+
+  async checkImageRetry(
+    conversationId: string,
+    senderId: string,
+    clientMessageId: string,
+    fingerprint: string,
+    replyToId?: string,
+  ) {
+    return this.prisma.$transaction(async (transaction) => {
+      await lockGroup(transaction, conversationId, 'read');
+      const { joinedAfterSequence } = await requireActiveMember(
+        transaction,
+        conversationId,
+        senderId,
+      );
+      const targetId = replyToId?.toLowerCase() ?? null;
+      const existing = await this.findRetry(
+        transaction,
+        conversationId,
+        senderId,
+        clientMessageId,
+      );
+      if (existing)
+        return this.resolveRetry(
+          existing,
+          payloadHash(fingerprint, targetId),
+          joinedAfterSequence,
+          'IMAGE',
+        );
+      await this.validateReply(
+        transaction,
+        conversationId,
+        targetId,
+        joinedAfterSequence,
+      );
+      return null;
+    });
+  }
+
+  private async persistMessage(
+    conversationId: string,
+    senderId: string,
+    clientMessageId: string,
+    payload: SendPayload,
+    replyToId?: string,
+  ): Promise<SendMessageResult> {
+    const targetId = replyToId?.toLowerCase() ?? null;
+    const hash = payloadHash(
+      payload.type === 'TEXT' ? payload.content : payload.fingerprint,
+      targetId,
+    );
     try {
       return await this.prisma.$transaction(async (transaction) => {
-        const member = await transaction.conversationMember.findUnique({
-          where: {
-            conversationId_userId: { conversationId, userId: senderId },
-          },
-          select: { id: true },
-        });
-        if (!member) throw new NotFoundException('Conversation not found');
+        await lockGroup(transaction, conversationId, 'write');
+        const { joinedAfterSequence } = await requireActiveMember(
+          transaction,
+          conversationId,
+          senderId,
+        );
 
-        const existing = await transaction.message.findUnique({
-          where: {
-            conversationId_senderId_clientMessageId: {
-              conversationId,
-              senderId,
-              clientMessageId,
-            },
-          },
-          select: messageSelect,
-        });
-        if (existing) return this.resolveRetry(existing, content);
+        const existing = await this.findRetry(
+          transaction,
+          conversationId,
+          senderId,
+          clientMessageId,
+        );
+        if (existing)
+          return this.resolveRetry(
+            existing,
+            hash,
+            joinedAfterSequence,
+            payload.type,
+          );
+
+        await this.validateReply(
+          transaction,
+          conversationId,
+          targetId,
+          joinedAfterSequence,
+        );
+        if (payload.type === 'IMAGE')
+          await activateAsset(transaction, payload.attachment.assetId, true);
 
         const conversation = await transaction.conversation.update({
           where: { id: conversationId },
@@ -79,8 +218,14 @@ export class MessagesService {
             senderId,
             clientMessageId,
             sequence: conversation.lastSequence,
-            type: 'TEXT',
-            content,
+            type: payload.type,
+            content: payload.type === 'TEXT' ? payload.content : null,
+            ...(payload.type === 'IMAGE' && {
+              attachment: { create: payload.attachment },
+            }),
+            replyToId: targetId,
+            originalPayloadHash: hash,
+            notificationPending: true,
             createdAt,
           },
           select: messageSelect,
@@ -91,7 +236,10 @@ export class MessagesService {
           select: { id: true },
         });
 
-        return { message: this.toMessageView(message), created: true };
+        return {
+          message: this.toMessageView(message, joinedAfterSequence),
+          created: true,
+        };
       });
     } catch (error: unknown) {
       if (
@@ -101,25 +249,178 @@ export class MessagesService {
         throw error;
       }
 
-      const member = await this.prisma.conversationMember.findUnique({
-        where: { conversationId_userId: { conversationId, userId: senderId } },
-        select: { id: true },
-      });
-      if (!member) throw new NotFoundException('Conversation not found');
+      return this.prisma.$transaction(async (transaction) => {
+        await lockGroup(transaction, conversationId, 'read');
+        const { joinedAfterSequence } = await requireActiveMember(
+          transaction,
+          conversationId,
+          senderId,
+        );
 
-      const existing = await this.prisma.message.findUnique({
-        where: {
-          conversationId_senderId_clientMessageId: {
-            conversationId,
-            senderId,
-            clientMessageId,
-          },
+        const existing = await this.findRetry(
+          transaction,
+          conversationId,
+          senderId,
+          clientMessageId,
+        );
+        if (!existing) throw error;
+        return this.resolveRetry(
+          existing,
+          hash,
+          joinedAfterSequence,
+          payload.type,
+        );
+      });
+    }
+  }
+
+  private findRetry(
+    transaction: Prisma.TransactionClient,
+    conversationId: string,
+    senderId: string,
+    clientMessageId: string,
+  ) {
+    return transaction.message.findUnique({
+      where: {
+        conversationId_senderId_clientMessageId: {
+          conversationId,
+          senderId,
+          clientMessageId,
+        },
+      },
+      select: retrySelect,
+    });
+  }
+
+  private async validateReply(
+    transaction: Prisma.TransactionClient,
+    conversationId: string,
+    targetId: string | null,
+    floor: bigint,
+  ) {
+    if (
+      targetId &&
+      !(await transaction.message.findFirst({
+        where: { id: targetId, conversationId, sequence: { gt: floor } },
+        select: { id: true },
+      }))
+    )
+      throw new NotFoundException('Reply target not found');
+  }
+
+  async mutateMessage(
+    conversationId: string,
+    userId: string,
+    messageId: string,
+    mutation: { content: string } | { delete: true },
+  ): Promise<{ message: MessageView; changed: boolean }> {
+    return this.prisma.$transaction(async (transaction) => {
+      await lockGroup(transaction, conversationId, 'write');
+      const { joinedAfterSequence } = await requireActiveMember(
+        transaction,
+        conversationId,
+        userId,
+      );
+
+      // Serialize edit/delete and preserve the original hash for pre-Phase 6 rows.
+      const locked = await transaction.$queryRaw<{ id: string }[]>`
+        SELECT id FROM messages
+        WHERE id = ${messageId}::uuid
+          AND conversation_id = ${conversationId}::uuid
+          AND sender_id = ${userId}::uuid
+          AND sequence > ${joinedAfterSequence}
+        FOR UPDATE
+      `;
+      if (!locked.length) throw new NotFoundException('Message not found');
+      const { originalPayloadHash, ...current } =
+        await transaction.message.findUniqueOrThrow({
+          where: { id: messageId },
+          select: retrySelect,
+        });
+      if ('content' in mutation && current.deletedAt) {
+        throw new ConflictException('Message was deleted');
+      }
+      if ('content' in mutation && current.type === 'IMAGE') {
+        throw new ConflictException('Image messages cannot be edited');
+      }
+      if (
+        current.deletedAt ||
+        ('content' in mutation && mutation.content === current.content)
+      ) {
+        return {
+          message: this.toMessageView(current, joinedAfterSequence),
+          changed: false,
+        };
+      }
+
+      const now = new Date(
+        Math.max(
+          Date.now(),
+          (current.editedAt ?? current.createdAt).getTime() + 1,
+        ),
+      );
+      const assetId = current.attachment?.assetId;
+      if ('delete' in mutation && assetId && current.attachment) {
+        await transaction.attachment.update({
+          where: { id: current.attachment.id },
+          data: { assetId: null },
+        });
+        await retireAsset(transaction, assetId);
+      }
+      const message = await transaction.message.update({
+        where: { id: messageId },
+        data: {
+          originalPayloadHash:
+            originalPayloadHash ??
+            payloadHash(current.content, current.replyToId),
+          ...('content' in mutation
+            ? { content: mutation.content, editedAt: now }
+            : { content: null, deletedAt: now }),
         },
         select: messageSelect,
       });
-      if (!existing) throw error;
-      return this.resolveRetry(existing, content);
-    }
+      return {
+        message: this.toMessageView(message, joinedAfterSequence),
+        changed: true,
+      };
+    });
+  }
+
+  async markRead(conversationId: string, userId: string, value: string) {
+    const sequence = this.parseSequence(value, 'read');
+    return this.prisma.$transaction(async (transaction) => {
+      const key = { conversationId, userId };
+      await lockGroup(transaction, conversationId, 'write');
+      const member = await requireActiveMember(
+        transaction,
+        conversationId,
+        userId,
+      );
+      if (sequence <= member.joinedAfterSequence)
+        throw new BadRequestException('Invalid read sequence');
+      const message = await transaction.message.findUnique({
+        where: { conversationId_sequence: { conversationId, sequence } },
+        select: { id: true },
+      });
+      if (!message) throw new BadRequestException('Invalid read sequence');
+
+      const update = await transaction.conversationMember.updateMany({
+        where: { ...key, lastReadSequence: { lt: sequence } },
+        data: { lastReadSequence: sequence },
+      });
+      const current = await transaction.conversationMember.findUniqueOrThrow({
+        where: { conversationId_userId: key },
+        select: { lastReadSequence: true },
+      });
+      return {
+        changed: update.count > 0,
+        data: {
+          conversationId,
+          userId,
+          sequence: current.lastReadSequence.toString(),
+        },
+      };
+    });
   }
 
   async listMessages(
@@ -128,6 +429,7 @@ export class MessagesService {
     limit: number,
     before?: string,
     afterSequence?: string,
+    search?: string,
   ): Promise<ListMessagesResult> {
     if (before !== undefined && afterSequence !== undefined) {
       throw new BadRequestException(
@@ -142,51 +444,111 @@ export class MessagesService {
         ? undefined
         : this.parseSequence(afterSequence, 'afterSequence');
 
-    const member = await this.prisma.conversationMember.findUnique({
-      where: { conversationId_userId: { conversationId, userId } },
-      select: { id: true },
-    });
-    if (!member) throw new NotFoundException('Conversation not found');
-
-    const isCatchUp = after !== undefined;
-    const rows = await this.prisma.message.findMany({
-      where: {
+    return this.prisma.$transaction(async (transaction) => {
+      await lockGroup(transaction, conversationId, 'read');
+      const { joinedAfterSequence } = await requireActiveMember(
+        transaction,
         conversationId,
-        ...(beforeSequence !== undefined && {
-          sequence: { lt: beforeSequence },
-        }),
-        ...(after !== undefined && { sequence: { gt: after } }),
-      },
-      orderBy: { sequence: isCatchUp ? 'asc' : 'desc' },
-      take: limit + 1,
-      select: messageSelect,
-    });
-    const hasMore = rows.length > limit;
-    const items = hasMore ? rows.slice(0, limit) : rows;
-    const lastItem = items.at(-1);
+        userId,
+      );
 
-    return {
-      items: items.map((message) => this.toMessageView(message)),
-      hasMore,
-      nextCursor: hasMore && lastItem ? lastItem.sequence.toString() : null,
-    };
+      const isCatchUp = after !== undefined;
+      const rows = await transaction.message.findMany({
+        where: {
+          conversationId,
+          sequence: {
+            gt:
+              after !== undefined && after > joinedAfterSequence
+                ? after
+                : joinedAfterSequence,
+            lt: beforeSequence,
+          },
+          ...(search !== undefined && {
+            type: 'TEXT',
+            deletedAt: null,
+            content: {
+              contains: search.replace(/[\\%_]/g, '\\$&'),
+              mode: 'insensitive',
+            },
+          }),
+        },
+        orderBy: { sequence: isCatchUp ? 'asc' : 'desc' },
+        take: limit + 1,
+        select: messageSelect,
+      });
+      const hasMore = rows.length > limit;
+      const items = hasMore ? rows.slice(0, limit) : rows;
+      const lastItem = items.at(-1);
+
+      return {
+        items: items.map((message) =>
+          this.toMessageView(message, joinedAfterSequence),
+        ),
+        hasMore,
+        nextCursor: hasMore && lastItem ? lastItem.sequence.toString() : null,
+      };
+    });
   }
 
   private resolveRetry(
-    message: MessageRow,
-    content: string,
+    {
+      originalPayloadHash,
+      ...message
+    }: MessageRow & { originalPayloadHash: string | null },
+    hash: string,
+    joinedAfterSequence: bigint,
+    type: MessageRow['type'],
   ): SendMessageResult {
-    if (message.type !== 'TEXT' || message.content !== content) {
+    if (message.sequence <= joinedAfterSequence)
+      throw new ConflictException({
+        code: 'MESSAGE_IDEMPOTENCY_CONFLICT',
+        message: 'Message ID already used',
+      });
+    if (
+      message.type !== type ||
+      (originalPayloadHash ??
+        payloadHash(message.content, message.replyToId ?? null)) !== hash
+    ) {
       throw new ConflictException({
         code: 'MESSAGE_IDEMPOTENCY_CONFLICT',
         message: 'Message ID already used with different content',
       });
     }
-    return { message: this.toMessageView(message), created: false };
+    return {
+      message: this.toMessageView(message, joinedAfterSequence),
+      created: false,
+    };
   }
 
-  private toMessageView(message: MessageRow): MessageView {
-    return { ...message, sequence: message.sequence.toString() };
+  private toMessageView(
+    message: MessageRow,
+    joinedAfterSequence: bigint,
+  ): MessageView {
+    const reply = message.replyTo;
+    const visibleReply =
+      reply && reply.sequence > joinedAfterSequence
+        ? { id: reply.id, senderId: reply.senderId, deletedAt: reply.deletedAt }
+        : null;
+    const { attachment, ...publicMessage } = message;
+    return {
+      ...publicMessage,
+      sequence: message.sequence.toString(),
+      replyToId: visibleReply?.id ?? null,
+      replyTo: visibleReply,
+      ...(message.type === 'IMAGE' && {
+        attachment:
+          attachment && attachment.assetId && !message.deletedAt
+            ? {
+                id: attachment.id,
+                mimeType: attachment.mimeType,
+                width: attachment.width,
+                height: attachment.height,
+                sizeBytes: attachment.sizeBytes,
+                url: `/conversations/${message.conversationId}/attachments/${attachment.id}`,
+              }
+            : null,
+      }),
+    };
   }
 
   private parseSequence(value: string, field: string): bigint {

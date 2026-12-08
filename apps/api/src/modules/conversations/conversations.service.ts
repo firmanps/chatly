@@ -15,7 +15,7 @@ const publicUserSelect = {
   avatar: true,
 } satisfies Prisma.UserSelect;
 
-const conversationSelect = (userId: string) =>
+const conversationSelect = () =>
   ({
     id: true,
     type: true,
@@ -24,8 +24,13 @@ const conversationSelect = (userId: string) =>
     lastMessageAt: true,
     createdAt: true,
     members: {
-      where: { userId: { not: userId } },
-      select: { user: { select: publicUserSelect } },
+      where: { leftAt: null },
+      select: {
+        user: { select: publicUserSelect },
+        lastReadSequence: true,
+        joinedAfterSequence: true,
+        role: true,
+      },
     },
     messages: {
       take: 1,
@@ -37,6 +42,8 @@ const conversationSelect = (userId: string) =>
         type: true,
         content: true,
         createdAt: true,
+        editedAt: true,
+        deletedAt: true,
       },
     },
   }) satisfies Prisma.ConversationSelect;
@@ -55,6 +62,7 @@ interface PublicParticipant {
   id: string;
   name: string;
   avatar: string | null;
+  role?: 'OWNER' | 'ADMIN' | 'MEMBER';
 }
 
 export interface ConversationView {
@@ -62,16 +70,22 @@ export interface ConversationView {
   type: 'DIRECT' | 'GROUP';
   name: string | null;
   participants: PublicParticipant[];
+  myRole?: 'OWNER' | 'ADMIN' | 'MEMBER';
+  joinedAfterSequence?: string;
   lastSequence: string;
+  readPointers: { userId: string; sequence: string }[];
+  unreadCount: number;
   lastMessageAt: Date | null;
   createdAt: Date;
   lastMessage: {
     id: string;
     senderId: string;
     sequence: string;
-    type: 'TEXT';
+    type: 'TEXT' | 'IMAGE';
     content: string | null;
     createdAt: Date;
+    editedAt: Date | null;
+    deletedAt: Date | null;
   } | null;
 }
 
@@ -150,50 +164,90 @@ export class ConversationsService {
     cursor: string | undefined,
   ): Promise<ConversationListResult> {
     const position = cursor ? this.decodeCursor(cursor) : undefined;
-    const rows = await this.prisma.conversation.findMany({
-      where: {
-        members: { some: { userId } },
-        ...(position && { OR: this.cursorFilter(position) }),
+    return this.prisma.$transaction(
+      async (transaction) => {
+        const page = await transaction.$queryRaw<
+          { id: string; createdAt: Date; lastMessageAt: Date | null }[]
+        >`
+          WITH visible AS (
+            SELECT c.id, c.created_at, CASE
+              WHEN c.last_sequence > cm.joined_after_sequence THEN c.last_message_at
+            END AS activity
+            FROM conversation_members cm
+            JOIN conversations c ON c.id = cm.conversation_id
+            WHERE cm.user_id = ${userId}::uuid AND cm.left_at IS NULL
+          )
+          SELECT id, created_at AS "createdAt", activity AS "lastMessageAt"
+          FROM visible
+          ${position ? this.cursorFilter(position) : Prisma.empty}
+          ORDER BY activity DESC NULLS LAST, created_at DESC, id DESC
+          LIMIT ${limit + 1}
+        `;
+        const hasMore = page.length > limit;
+        const items = page.slice(0, limit);
+        const lastItem = items.at(-1);
+        const ids = items.map(({ id }) => id);
+        if (!ids.length) return { items: [], hasMore: false, nextCursor: null };
+        const rows = await transaction.conversation.findMany({
+          where: { id: { in: ids } },
+          select: conversationSelect(),
+        });
+        const byId = new Map(rows.map((row) => [row.id, row]));
+        const unread = await this.getUnreadCounts(transaction, userId, ids);
+        return {
+          items: ids.flatMap((id) => {
+            const conversation = byId.get(id);
+            return conversation
+              ? [
+                  this.toConversationView(
+                    conversation,
+                    userId,
+                    unread.get(id) ?? 0,
+                  ),
+                ]
+              : [];
+          }),
+          hasMore,
+          nextCursor:
+            hasMore && lastItem
+              ? this.encodeCursor({
+                  lastMessageAt: lastItem.lastMessageAt?.toISOString() ?? null,
+                  createdAt: lastItem.createdAt.toISOString(),
+                  id: lastItem.id,
+                })
+              : null,
+        };
       },
-      orderBy: [
-        { lastMessageAt: { sort: 'desc', nulls: 'last' } },
-        { createdAt: 'desc' },
-        { id: 'desc' },
-      ],
-      take: limit + 1,
-      select: conversationSelect(userId),
-    });
-
-    const hasMore = rows.length > limit;
-    const items = hasMore ? rows.slice(0, limit) : rows;
-    const lastItem = items.at(-1);
-    return {
-      items: items.map((conversation) => this.toConversationView(conversation)),
-      hasMore,
-      nextCursor:
-        hasMore && lastItem
-          ? this.encodeCursor({
-              lastMessageAt: lastItem.lastMessageAt?.toISOString() ?? null,
-              createdAt: lastItem.createdAt.toISOString(),
-              id: lastItem.id,
-            })
-          : null,
-    };
+      { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
+    );
   }
 
   async getConversation(
     userId: string,
     conversationId: string,
   ): Promise<ConversationView> {
-    const conversation = await this.prisma.conversation.findFirst({
-      where: {
-        id: conversationId,
-        members: { some: { userId } },
+    return this.prisma.$transaction(
+      async (transaction) => {
+        const conversation = await transaction.conversation.findFirst({
+          where: {
+            id: conversationId,
+            members: { some: { userId, leftAt: null } },
+          },
+          select: conversationSelect(),
+        });
+        if (!conversation)
+          throw new NotFoundException('Conversation not found');
+        const unread = await this.getUnreadCounts(transaction, userId, [
+          conversation.id,
+        ]);
+        return this.toConversationView(
+          conversation,
+          userId,
+          unread.get(conversation.id) ?? 0,
+        );
       },
-      select: conversationSelect(userId),
-    });
-    if (!conversation) throw new NotFoundException('Conversation not found');
-    return this.toConversationView(conversation);
+      { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
+    );
   }
 
   private async findExistingDirect(
@@ -226,15 +280,70 @@ export class ConversationsService {
     return { id: conversation.id, type: 'DIRECT', created: false };
   }
 
-  private toConversationView(conversation: ConversationRow): ConversationView {
-    const lastMessage = conversation.messages[0];
+  private async getUnreadCounts(
+    transaction: Prisma.TransactionClient,
+    userId: string,
+    conversationIds: string[],
+  ) {
+    if (!conversationIds.length) return new Map<string, number>();
+    const rows = await transaction.$queryRaw<
+      { conversationId: string; count: bigint }[]
+    >`
+      SELECT m.conversation_id AS "conversationId", count(*) AS count
+      FROM conversation_members cm
+      JOIN messages m ON m.conversation_id = cm.conversation_id
+        AND m.sequence > cm.last_read_sequence
+      WHERE cm.user_id = ${userId}::uuid
+        AND cm.left_at IS NULL
+        AND cm.conversation_id IN (${Prisma.join(conversationIds.map((id) => Prisma.sql`${id}::uuid`))})
+        AND m.sender_id <> cm.user_id
+        AND m.deleted_at IS NULL
+      GROUP BY m.conversation_id
+    `;
+    return new Map(
+      rows.map(({ conversationId, count }) => [conversationId, Number(count)]),
+    );
+  }
+
+  private toConversationView(
+    conversation: ConversationRow,
+    userId: string,
+    unreadCount: number,
+  ): ConversationView {
+    const group = conversation.type === 'GROUP';
+    const ownMember = conversation.members.find(
+      ({ user }) => user.id === userId,
+    );
+    const floor = ownMember?.joinedAfterSequence ?? 0n;
+    const latest = conversation.messages[0];
+    const lastMessage = latest && latest.sequence > floor ? latest : undefined;
     return {
       id: conversation.id,
       type: conversation.type,
       name: conversation.name,
-      participants: conversation.members.map(({ user }) => user),
+      participants: conversation.members
+        .filter(({ user }) => user.id !== userId)
+        .map(({ user, role }) => (group ? { ...user, role } : user)),
+      ...(group && {
+        myRole: ownMember?.role,
+        joinedAfterSequence: floor.toString(),
+      }),
+      readPointers: conversation.members
+        .filter(
+          (member) =>
+            !group ||
+            (member.lastReadSequence > floor &&
+              member.lastReadSequence > member.joinedAfterSequence),
+        )
+        .map(({ user, lastReadSequence }) => ({
+          userId: user.id,
+          sequence: lastReadSequence.toString(),
+        })),
+      unreadCount,
       lastSequence: conversation.lastSequence.toString(),
-      lastMessageAt: conversation.lastMessageAt,
+      lastMessageAt: group
+        ? (lastMessage?.createdAt ?? null)
+        : conversation.lastMessageAt,
       createdAt: conversation.createdAt,
       lastMessage: lastMessage
         ? {
@@ -245,28 +354,17 @@ export class ConversationsService {
     };
   }
 
-  private cursorFilter(
-    cursor: ConversationListCursor,
-  ): Prisma.ConversationWhereInput[] {
-    const createdAt = new Date(cursor.createdAt);
+  private cursorFilter(cursor: ConversationListCursor): Prisma.Sql {
+    const tie = Prisma.sql`(created_at, id) < (${new Date(cursor.createdAt)}, ${cursor.id}::uuid)`;
     if (cursor.lastMessageAt === null) {
-      return [
-        { lastMessageAt: null, createdAt: { lt: createdAt } },
-        {
-          lastMessageAt: null,
-          createdAt,
-          id: { lt: cursor.id },
-        },
-      ];
+      return Prisma.sql`WHERE activity IS NULL AND ${tie}`;
     }
 
     const lastMessageAt = new Date(cursor.lastMessageAt);
-    return [
-      { lastMessageAt: { lt: lastMessageAt } },
-      { lastMessageAt, createdAt: { lt: createdAt } },
-      { lastMessageAt, createdAt, id: { lt: cursor.id } },
-      { lastMessageAt: null },
-    ];
+    return Prisma.sql`
+      WHERE activity IS NULL OR activity < ${lastMessageAt}
+        OR (activity = ${lastMessageAt} AND ${tie})
+    `;
   }
 
   private encodeCursor(cursor: ConversationListCursor): string {

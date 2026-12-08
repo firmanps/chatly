@@ -4,6 +4,7 @@ import {
   ConflictException,
   HttpException,
   Logger,
+  NotFoundException,
   OnModuleDestroy,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -29,8 +30,32 @@ import { ACCESS_COOKIE } from '../auth/auth-cookies';
 import { SessionRevocationNotifier } from '../auth/services/session-revocation.notifier';
 import { SessionService } from '../auth/services/session.service';
 import { MessagesService } from '../messages/messages.service';
-import { ChatSendMessageDto, ConversationRoomDto } from './dto/chat-events.dto';
+import {
+  MessageEventsService,
+  type MessageEvent,
+} from '../messages/message-events.service';
+import {
+  ChatDeleteMessageDto,
+  ChatEditMessageDto,
+  ChatMarkReadDto,
+  ChatSendMessageDto,
+  ConversationRoomDto,
+} from './dto/chat-events.dto';
 import { ChatRateLimitService } from './chat-rate-limit.service';
+import {
+  ChatPresenceService,
+  type PresenceView,
+} from './chat-presence.service';
+import { ChatTypingService } from './chat-typing.service';
+import { ChatClusterTypingService } from './chat-cluster-typing.service';
+import {
+  lockGroup,
+  requireActiveMember,
+} from '../conversations/conversation-access';
+import {
+  GroupEventsService,
+  type GroupChange,
+} from '../conversations/group-events.service';
 
 const maximumSocketPayloadBytes = 16 * 1024;
 const maximumTimeoutMs = 2_147_483_647;
@@ -72,7 +97,7 @@ function sessionRoom(sessionId: string): string {
 }
 
 function conversationRoom(conversationId: string): string {
-  return `conversation:${conversationId}`;
+  return `conversation:${conversationId.toLowerCase()}`;
 }
 
 function validatePayload<T extends object>(
@@ -125,6 +150,9 @@ export class ChatGateway
   private readonly identities = new WeakMap<Socket, ChatIdentity>();
   private readonly expiryTimers = new WeakMap<Socket, NodeJS.Timeout>();
   private unsubscribeRevocations: (() => void) | undefined;
+  private unsubscribeMessages: (() => void) | undefined;
+  private unsubscribeGroups: (() => void) | undefined;
+  private readonly clustered: boolean;
 
   constructor(
     private readonly jwt: JwtService,
@@ -134,10 +162,40 @@ export class ChatGateway
     private readonly messages: MessagesService,
     private readonly rateLimit: ChatRateLimitService,
     private readonly config: ConfigService,
-  ) {}
+    private readonly events: MessageEventsService,
+    private readonly typing: ChatTypingService,
+    private readonly presence: ChatPresenceService,
+    private readonly groups: GroupEventsService,
+    private readonly clusterTyping: ChatClusterTypingService,
+  ) {
+    this.clustered = config.get('CHAT_REDIS_ADAPTER_ENABLED') === 'true';
+  }
 
   afterInit(namespace: Namespace): void {
     this.namespace = namespace;
+    this.unsubscribeMessages = this.events.subscribe((event) => {
+      if (this.clustered) namespace.serverSideEmit('cluster:message', event);
+      this.deliverMessage(event);
+    });
+    this.presence.subscribe((presence) => this.broadcastPresence(presence));
+    this.unsubscribeGroups = this.groups.subscribe(async (change) => {
+      if (this.clustered) namespace.serverSideEmit('cluster:group', change);
+      await this.deliverGroupChange(change);
+    });
+    if (this.clustered) {
+      namespace.on('cluster:message', (event: MessageEvent) =>
+        this.deliverMessage(event),
+      );
+      namespace.on('cluster:group', (change: GroupChange) => {
+        void this.deliverGroupChange(change);
+      });
+      namespace.on(
+        'cluster:typing',
+        (conversationId: string, userId: string, active: boolean) => {
+          void this.deliverTyping(conversationId, userId, active);
+        },
+      );
+    }
     namespace.use((socket, next) => {
       void this.authenticate(socket).then(
         () => next(),
@@ -183,9 +241,13 @@ export class ChatGateway
       return;
     }
     this.scheduleExpiryDisconnect(socket, identity);
+    if (socket.connected) this.presence.connect(identity.userId, socket.id);
   }
 
   handleDisconnect(socket: Socket): void {
+    const identity = this.identities.get(socket);
+    if (identity) this.presence.disconnect(identity.userId, socket.id);
+    this.typing.disconnect(socket.id, this.publishTyping);
     const timer = this.expiryTimers.get(socket);
     if (timer) clearTimeout(timer);
     this.expiryTimers.delete(socket);
@@ -194,6 +256,8 @@ export class ChatGateway
 
   onModuleDestroy(): void {
     this.unsubscribeRevocations?.();
+    this.unsubscribeMessages?.();
+    this.unsubscribeGroups?.();
   }
 
   @SubscribeMessage('conversation:join')
@@ -206,19 +270,13 @@ export class ChatGateway
       const identity = await this.assertActive(socket);
       const { conversationId } = validatePayload(ConversationRoomDto, payload);
       await this.rateLimit.checkJoin(identity.userId);
-      const membership = await this.prisma.conversationMember.findUnique({
-        where: {
-          conversationId_userId: {
-            conversationId,
-            userId: identity.userId,
-          },
-        },
-        select: { id: true },
+      await this.prisma.$transaction(async (transaction) => {
+        await lockGroup(transaction, conversationId, 'read');
+        await requireActiveMember(transaction, conversationId, identity.userId);
+        if (!socket.connected)
+          throw new UnauthorizedException('Session disconnected');
+        await socket.join(conversationRoom(conversationId));
       });
-      if (!membership)
-        throw new UnauthorizedException('Conversation not found');
-
-      await socket.join(conversationRoom(conversationId));
       this.ack(ack, { success: true });
     } catch (error: unknown) {
       this.ack(ack, this.toAckError(error));
@@ -232,9 +290,15 @@ export class ChatGateway
     @Ack() ack: AckCallback,
   ): Promise<void> {
     try {
-      await this.assertActive(socket);
+      const identity = await this.assertActive(socket);
       const { conversationId } = validatePayload(ConversationRoomDto, payload);
       await socket.leave(conversationRoom(conversationId));
+      this.typing.stop(
+        socket.id,
+        conversationId.toLowerCase(),
+        identity.userId,
+        this.publishTyping,
+      );
       this.ack(ack, { success: true });
     } catch (error: unknown) {
       this.ack(ack, this.toAckError(error));
@@ -247,40 +311,366 @@ export class ChatGateway
     @MessageBody() payload: unknown,
     @Ack() ack: AckCallback,
   ): Promise<void> {
-    let result: Awaited<ReturnType<MessagesService['sendMessage']>>;
-    let recipients: string[];
     try {
       const identity = await this.assertActive(socket);
       const dto = validatePayload(ChatSendMessageDto, payload);
       await this.rateLimit.checkSend(identity.userId);
-      recipients = (
-        await this.prisma.conversationMember.findMany({
-          where: { conversationId: dto.conversationId },
-          select: { userId: true },
-        })
-      ).map(({ userId }) => userId);
-      result = await this.messages.sendMessage(
+      const result = await this.messages.sendMessage(
         dto.conversationId,
         identity.userId,
         dto.clientMessageId,
         dto.content,
+        dto.replyToId,
       );
+      this.ack(ack, { success: true, data: result.message });
+      if (result.created)
+        this.events.publish({ name: 'message:new', data: result.message });
     } catch (error: unknown) {
       this.ack(ack, this.toAckError(error));
-      return;
     }
+  }
 
-    this.ack(ack, { success: true, data: result.message });
-    if (!result.created || recipients.length === 0) return;
+  @SubscribeMessage('message:edit')
+  async editMessage(
+    @ConnectedSocket() socket: Socket,
+    @MessageBody() payload: unknown,
+    @Ack() ack: AckCallback,
+  ) {
+    try {
+      const identity = await this.assertActive(socket);
+      const dto = validatePayload(ChatEditMessageDto, payload);
+      await this.rateLimit.checkSend(identity.userId);
+      const result = await this.messages.mutateMessage(
+        dto.conversationId,
+        identity.userId,
+        dto.messageId,
+        dto,
+      );
+      this.ack(ack, { success: true, data: result.message });
+      if (result.changed)
+        this.events.publish({ name: 'message:updated', data: result.message });
+    } catch (error: unknown) {
+      this.ack(ack, this.toAckError(error));
+    }
+  }
 
-    const rooms = [...new Set(recipients)].map(userRoom);
-    for (const room of rooms) {
-      this.namespace.to(room).emit('message:new', result.message);
-      this.namespace.to(room).emit('conversation:updated', {
-        conversationId: result.message.conversationId,
-        lastMessageAt: result.message.createdAt,
-        lastSequence: result.message.sequence,
+  @SubscribeMessage('message:delete')
+  async deleteMessage(
+    @ConnectedSocket() socket: Socket,
+    @MessageBody() payload: unknown,
+    @Ack() ack: AckCallback,
+  ) {
+    try {
+      const identity = await this.assertActive(socket);
+      const dto = validatePayload(ChatDeleteMessageDto, payload);
+      await this.rateLimit.checkSend(identity.userId);
+      const result = await this.messages.mutateMessage(
+        dto.conversationId,
+        identity.userId,
+        dto.messageId,
+        { delete: true },
+      );
+      this.ack(ack, { success: true, data: result.message });
+      if (result.changed)
+        this.events.publish({ name: 'message:deleted', data: result.message });
+    } catch (error: unknown) {
+      this.ack(ack, this.toAckError(error));
+    }
+  }
+
+  @SubscribeMessage('message:mark-read')
+  async markRead(
+    @ConnectedSocket() socket: Socket,
+    @MessageBody() payload: unknown,
+    @Ack() ack: AckCallback,
+  ) {
+    try {
+      const identity = await this.assertActive(socket);
+      const dto = validatePayload(ChatMarkReadDto, payload);
+      await this.rateLimit.checkJoin(identity.userId);
+      const result = await this.messages.markRead(
+        dto.conversationId,
+        identity.userId,
+        dto.sequence,
+      );
+      this.ack(ack, { success: true, data: result.data });
+      if (result.changed)
+        this.events.publish({ name: 'message:read', data: result.data });
+    } catch (error: unknown) {
+      this.ack(ack, this.toAckError(error));
+    }
+  }
+
+  @SubscribeMessage('typing:start')
+  startTyping(
+    @ConnectedSocket() socket: Socket,
+    @MessageBody() payload: unknown,
+    @Ack() ack: AckCallback,
+  ) {
+    return this.updateTyping(socket, payload, ack, true);
+  }
+
+  @SubscribeMessage('typing:stop')
+  stopTyping(
+    @ConnectedSocket() socket: Socket,
+    @MessageBody() payload: unknown,
+    @Ack() ack: AckCallback,
+  ) {
+    return this.updateTyping(socket, payload, ack, false);
+  }
+
+  @SubscribeMessage('presence:get')
+  async getPresence(
+    @ConnectedSocket() socket: Socket,
+    @MessageBody() payload: unknown,
+    @Ack() ack: AckCallback,
+  ) {
+    try {
+      const identity = await this.assertActive(socket);
+      const { conversationId } = validatePayload(ConversationRoomDto, payload);
+      await this.rateLimit.checkJoin(identity.userId);
+      const peer = await this.prisma.conversationMember.findFirst({
+        where: {
+          conversationId,
+          userId: { not: identity.userId },
+          conversation: {
+            type: 'DIRECT',
+            members: { some: { userId: identity.userId } },
+          },
+        },
+        select: { userId: true },
       });
+      if (!peer) throw new NotFoundException('Conversation not found');
+      this.ack(ack, {
+        success: true,
+        data: await this.presence.snapshot(peer.userId),
+      });
+    } catch (error: unknown) {
+      this.ack(ack, this.toAckError(error));
+    }
+  }
+
+  private async updateTyping(
+    socket: Socket,
+    payload: unknown,
+    ack: AckCallback,
+    active: boolean,
+  ) {
+    try {
+      const { userId } = await this.assertActive(socket);
+      const { conversationId } = validatePayload(ConversationRoomDto, payload);
+      const id = conversationId.toLowerCase();
+      await this.rateLimit.checkTyping(userId);
+      await this.prisma.$transaction(async (transaction) => {
+        await lockGroup(transaction, id, 'read');
+        await requireActiveMember(transaction, id, userId);
+        if (!socket.rooms.has(conversationRoom(id)))
+          throw new NotFoundException('Conversation not found');
+        if (active)
+          this.typing.start(
+            socket.id,
+            id,
+            userId,
+            this.publishTyping,
+            this.clustered,
+          );
+        else this.typing.stop(socket.id, id, userId, this.publishTyping);
+      });
+      this.ack(ack, { success: true });
+    } catch (error: unknown) {
+      this.ack(ack, this.toAckError(error));
+    }
+  }
+
+  private readonly publishTyping = (
+    conversationId: string,
+    userId: string,
+    isTyping: boolean,
+  ) => {
+    void this.relayTyping(conversationId, userId, isTyping).catch(() =>
+      this.logger.warn('Chat typing broadcast failed'),
+    );
+  };
+
+  private async relayTyping(
+    conversationId: string,
+    userId: string,
+    active: boolean,
+  ) {
+    if (this.clustered) {
+      if (
+        !(await this.clusterTyping.transition(conversationId, userId, active))
+      )
+        return;
+      this.namespace.serverSideEmit(
+        'cluster:typing',
+        conversationId,
+        userId,
+        active,
+      );
+    }
+    await this.deliverTyping(conversationId, userId, active);
+  }
+
+  private async deliverTyping(
+    conversationId: string,
+    userId: string,
+    active: boolean,
+  ) {
+    try {
+      await this.broadcastTyping(conversationId, userId, active);
+    } catch {
+      this.logger.warn('Chat typing broadcast failed');
+    }
+  }
+
+  private deliverMessage(event: MessageEvent): void {
+    void this.broadcastMessageEvent(event).catch(() =>
+      this.logger.warn('Chat message broadcast failed'),
+    );
+  }
+
+  private async deliverGroupChange(change: GroupChange): Promise<void> {
+    try {
+      await this.applyGroupChange(change);
+    } catch {
+      this.logger.warn('Group change broadcast failed');
+    }
+  }
+
+  private async broadcastTyping(
+    conversationId: string,
+    userId: string,
+    isTyping: boolean,
+  ) {
+    await this.prisma.$transaction(async (transaction) => {
+      await lockGroup(transaction, conversationId, 'read');
+      const members = await transaction.conversationMember.findMany({
+        where: { conversationId, leftAt: null },
+        select: { userId: true },
+      });
+      if (isTyping && !members.some((member) => member.userId === userId))
+        return;
+      const peers = new Set(
+        members
+          .filter((member) => member.userId !== userId)
+          .map((member) => member.userId),
+      );
+      const room = conversationRoom(conversationId);
+      const sockets = [
+        ...(this.namespace.adapter.rooms.get(room) ?? []),
+      ].filter((id) => {
+        const socket = this.namespace.sockets.get(id);
+        return socket && peers.has(this.identities.get(socket)?.userId ?? '');
+      });
+      if (sockets.length)
+        this.namespace.local
+          .to(sockets)
+          .emit('typing:updated', { conversationId, userId, isTyping });
+    });
+  }
+
+  private async applyGroupChange({
+    conversationId,
+    revokedUserId,
+  }: GroupChange) {
+    if (revokedUserId) {
+      const room = userRoom(revokedUserId);
+      this.namespace.local
+        .in(room)
+        .socketsLeave(conversationRoom(conversationId));
+      for (const socketId of this.namespace.adapter.rooms.get(room) ?? []) {
+        this.typing.stop(
+          socketId,
+          conversationId,
+          revokedUserId,
+          this.publishTyping,
+        );
+      }
+      this.namespace.local
+        .to(room)
+        .emit('group:membership-revoked', { conversationId });
+    }
+    await this.prisma.$transaction(async (transaction) => {
+      await lockGroup(transaction, conversationId, 'read');
+      const members = await transaction.conversationMember.findMany({
+        where: { conversationId, leftAt: null },
+        select: { userId: true },
+      });
+      if (members.length)
+        this.namespace.local
+          .to(members.map(({ userId }) => userRoom(userId)))
+          .emit('group:updated', { conversationId });
+    });
+  }
+
+  private async broadcastMessageEvent({
+    name,
+    data,
+  }: MessageEvent): Promise<void> {
+    const { conversationId } = data;
+    await this.prisma.$transaction(async (transaction) => {
+      const group = await lockGroup(transaction, conversationId, 'read');
+      const sequence = BigInt(data.sequence);
+      const members = await transaction.conversationMember.findMany({
+        where: {
+          conversationId,
+          leftAt: null,
+          joinedAfterSequence: { lt: sequence },
+        },
+        select: { userId: true, joinedAfterSequence: true },
+      });
+      if (
+        'userId' in data &&
+        !members.some(({ userId }) => userId === data.userId)
+      )
+        return;
+      const reply =
+        group && 'replyToId' in data && data.replyToId
+          ? await transaction.message.findUnique({
+              where: { id: data.replyToId },
+              select: { sequence: true, deletedAt: true },
+            })
+          : null;
+      for (const member of members) {
+        const target = this.namespace.local.to(userRoom(member.userId));
+        const payload =
+          reply && 'replyTo' in data && data.replyTo
+            ? reply.sequence <= member.joinedAfterSequence
+              ? { ...data, replyTo: null, replyToId: null }
+              : {
+                  ...data,
+                  replyTo: { ...data.replyTo, deletedAt: reply.deletedAt },
+                }
+            : data;
+        target.emit(name, payload);
+        if (name === 'message:new' && 'createdAt' in data) {
+          target.emit('conversation:updated', {
+            conversationId,
+            lastMessageAt: data.createdAt,
+            lastSequence: data.sequence,
+          });
+        }
+      }
+    });
+  }
+
+  private async broadcastPresence(presence: PresenceView): Promise<void> {
+    const peers = await this.prisma.conversationMember.findMany({
+      where: {
+        userId: { not: presence.userId },
+        conversation: {
+          type: 'DIRECT',
+          members: { some: { userId: presence.userId } },
+        },
+      },
+      distinct: ['userId'],
+      select: { userId: true },
+    });
+    if (peers.length) {
+      this.namespace
+        .to(peers.map(({ userId }) => userRoom(userId)))
+        .emit('presence:updated', presence);
     }
   }
 
