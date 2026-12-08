@@ -13,12 +13,21 @@ import { OAuth2Client } from 'google-auth-library';
 import * as assert from 'node:assert/strict';
 import { Server } from 'node:http';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
-import { after, afterEach, before, describe, it, mock } from 'node:test';
+import {
+  after,
+  afterEach,
+  before,
+  beforeEach,
+  describe,
+  it,
+  mock,
+} from 'node:test';
 import { io, type Socket } from 'socket.io-client';
 import * as request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { HttpExceptionFilter } from '../src/common/filters/http-exception.filter';
 import { configureFrontendCors } from '../src/config/cors.config';
+import { setupSwagger } from '../src/config/swagger.config';
 import { PrismaService } from '../src/infrastructure/prisma/prisma.service';
 import { RedisService } from '../src/infrastructure/redis/redis.service';
 import { configureRedisSocketAdapter } from '../src/infrastructure/redis/redis-socket.adapter';
@@ -34,6 +43,9 @@ import { PasswordRecoveryService } from '../src/modules/auth/services/password-r
 import { AuthRateLimitService } from '../src/modules/auth/services/auth-rate-limit.service';
 import { GoogleAuthService } from '../src/modules/auth/services/google-auth.service';
 import { SessionService } from '../src/modules/auth/services/session.service';
+import { ChatRateLimitService } from '../src/modules/chat/chat-rate-limit.service';
+import { MessageEventsService } from '../src/modules/messages/message-events.service';
+import { MessagesService } from '../src/modules/messages/messages.service';
 import { EmailDeliveryService } from '../src/modules/mail/services/email-delivery.service';
 
 void describe('Registration and local login (e2e)', () => {
@@ -51,6 +63,7 @@ void describe('Registration and local login (e2e)', () => {
   >();
   const resetDeliveries = new Map<string, string>();
   const accessSecret = 'chatly-test-access-secret-32-bytes-minimum';
+  const otpSecret = 'registration-e2e-only';
   const refreshSecret = 'chatly-test-refresh-secret-32-bytes-minimum';
   const frontendOrigin = 'http://localhost:3000';
 
@@ -86,7 +99,7 @@ void describe('Registration and local login (e2e)', () => {
         DB_POOL_MAX: '5',
         DB_POOL_IDLE_TIMEOUT: '30000',
         DB_POOL_CONNECTION_TIMEOUT: '5000',
-        OTP_SECRET: 'registration-e2e-only',
+        OTP_SECRET: otpSecret,
         OTP_EXPIRES_IN: '300',
         OTP_MAX_ATTEMPTS: '5',
         OTP_RESEND_COOLDOWN: '60',
@@ -136,6 +149,7 @@ void describe('Registration and local login (e2e)', () => {
       app.useGlobalFilters(new HttpExceptionFilter());
       app.use(cookieParser());
       configureFrontendCors(app);
+      setupSwagger(app);
       await configureRedisSocketAdapter(app);
       prisma = app.get(PrismaService);
       redis = app.get(RedisService).getClient();
@@ -149,6 +163,23 @@ void describe('Registration and local login (e2e)', () => {
     { timeout: 15000 },
   );
 
+  beforeEach(async () => {
+    // Each scenario uses the same loopback IP for its independent clients.
+    const keys = ['127.0.0.1', '::ffff:127.0.0.1', '::1'].flatMap((ip) => {
+      const chatIdentity = createHmac('sha256', accessSecret)
+        .update(`ip:${ip}`)
+        .digest('hex');
+      const authIdentity = createHmac('sha256', otpSecret)
+        .update(`rate:ip:${ip}`)
+        .digest('hex');
+      return [
+        `chat:rate:connect:${chatIdentity}`,
+        `auth:rate:register:ip:${authIdentity}`,
+        `auth:rate:login:ip:${authIdentity}`,
+      ];
+    });
+    await redis.del(...keys);
+  });
   afterEach(() => mock.restoreAll());
   after(async () => app?.close());
 
@@ -1535,12 +1566,6 @@ void describe('Registration and local login (e2e)', () => {
     const second = module.createNestApplication({ logger: false });
     const sockets: Socket[] = [];
     try {
-      for (const ip of ['127.0.0.1', '::ffff:127.0.0.1']) {
-        const hash = createHmac('sha256', accessSecret)
-          .update(`ip:${ip}`)
-          .digest('hex');
-        await redis.del(`chat:rate:connect:${hash}`);
-      }
       second.use(cookieParser());
       await configureRedisSocketAdapter(second);
       await second.listen(0);
@@ -2134,6 +2159,127 @@ void describe('Registration and local login (e2e)', () => {
     }
   });
 
+  void it('passes the P0 release gate from mutual discovery to reconnect and resync', async () => {
+    const swagger = await request(server).get('/docs-json').expect(200);
+    const { paths } = swagger.body as {
+      paths: Record<string, Record<string, unknown>>;
+    };
+    assert.ok(paths['/users/search']?.get);
+    assert.ok(paths['/conversations/direct']?.post);
+    assert.ok(paths['/conversations/{conversationId}/messages']?.get);
+
+    const searchTerm = randomUUID().slice(0, 8);
+    const alice = await register(`Alice ${searchTerm}`);
+    const bob = await register(`Bob ${searchTerm}`);
+    for (const account of [alice, bob]) {
+      await verify(account.id, await deliveredOtp(account.id)).expect(200);
+    }
+    const outsider = await verifiedAccount();
+    const a = await newSession(alice.email);
+    const b = await newSession(bob.email);
+    const c = await newSession(outsider.email);
+    for (const [access, peer] of [
+      [a.access, bob.id],
+      [b.access, alice.id],
+    ]) {
+      const search = await request(server)
+        .get('/users/search')
+        .set('Cookie', `accessToken=${access}`)
+        .query({ q: searchTerm })
+        .expect(200);
+      const { items } = (
+        search.body as { data: { items: Array<{ id: string }> } }
+      ).data;
+      assert.deepEqual(
+        items.map(({ id }) => id),
+        [peer],
+      );
+    }
+
+    const created = await createDirect(a.access, bob.id).expect(201);
+    const reused = await createDirect(b.access, alice.id).expect(200);
+    const { id: conversationId } = (created.body as { data: { id: string } })
+      .data;
+    assert.equal(
+      (reused.body as { data: { id: string } }).data.id,
+      conversationId,
+    );
+
+    const sockets: Socket[] = [];
+    try {
+      const open = async (access: string) => {
+        const socket = await connectChat(access);
+        sockets.push(socket);
+        return socket;
+      };
+      const sender = await open(a.access);
+      const [recipient, online] = await Promise.all([
+        open(b.access),
+        nextChatEvent<{ userId: string; status: string }>(
+          sender,
+          'presence:updated',
+        ),
+      ]);
+      assert.equal(online.userId, bob.id);
+      assert.equal(online.status, 'online');
+      const stranger = await open(c.access);
+      const room = { conversationId };
+      assert.ok((await chatAck(recipient, 'conversation:join', room)).success);
+      const denied = await chatAck(stranger, 'conversation:join', room);
+      assert.ok(!denied.success);
+      assert.equal(denied.code, 'CONVERSATION_NOT_FOUND');
+      const outsiderEvents: unknown[] = [];
+      stranger.on('message:new', (event: unknown) =>
+        outsiderEvents.push(event),
+      );
+
+      const send = (content: string) =>
+        chatAck(sender, 'message:send', {
+          ...room,
+          clientMessageId: randomUUID(),
+          content,
+        });
+      const [live, received] = await Promise.all([
+        send('Message while online'),
+        nextChatEvent(recipient, 'message:new'),
+      ]);
+      assert.ok(live.success);
+      assert.equal(live.data?.sequence, '1');
+      assert.deepEqual(received, live.data);
+      const history = async (afterSequence?: string) => {
+        const response = await readMessages(
+          b.access,
+          conversationId,
+          afterSequence ? { afterSequence } : {},
+        ).expect(200);
+        return (response.body as { data: { items: unknown[] } }).data.items;
+      };
+      assert.deepEqual(await history(), [live.data]);
+
+      const offline = nextChatEvent<{ userId: string; status: string }>(
+        sender,
+        'presence:updated',
+      );
+      recipient.disconnect();
+      const presence = await offline;
+      assert.equal(presence.userId, bob.id);
+      assert.equal(presence.status, 'offline');
+      const missed = await send('Message while offline');
+      assert.ok(missed.success);
+      assert.equal(missed.data?.sequence, '2');
+      const reconnected = await open(b.access);
+      assert.ok(
+        (await chatAck(reconnected, 'conversation:join', room)).success,
+      );
+      assert.deepEqual(await history('1'), [missed.data]);
+      await readMessages(c.access, conversationId).expect(404);
+      assert.deepEqual(outsiderEvents, []);
+      assert.equal(await prisma.message.count({ where: room }), 2);
+    } finally {
+      for (const socket of sockets) socket.disconnect();
+    }
+  });
+
   void it('authenticates chat sockets, authorizes rooms, broadcasts committed messages, and disconnects revoked sessions', async () => {
     const sender = await verifiedAccount();
     const recipient = await verifiedAccount();
@@ -2151,6 +2297,7 @@ void describe('Registration and local login (e2e)', () => {
 
     try {
       await assert.rejects(connectChat());
+      await assert.rejects(connectChat('invalid-access-token'));
       await assert.rejects(
         connectChat(senderSession.access, 'http://evil.test'),
       );
@@ -2185,6 +2332,18 @@ void describe('Registration and local login (e2e)', () => {
       });
 
       const clientMessageId = randomUUID();
+      assert.deepEqual(
+        await chatAck(senderSocket, 'message:send', {
+          conversationId,
+          clientMessageId: randomUUID(),
+          content: 'x'.repeat(4001),
+        }),
+        {
+          success: false,
+          code: 'INVALID_PAYLOAD',
+          message: 'Invalid event payload',
+        },
+      );
       const forged = await chatAck(senderSocket, 'message:send', {
         conversationId,
         clientMessageId,
@@ -2313,6 +2472,61 @@ void describe('Registration and local login (e2e)', () => {
         },
       );
 
+      assert.ok(app);
+      const messagesService = app.get(MessagesService);
+      const messageEvents = app.get(MessageEventsService);
+      const rateLimit = app.get(ChatRateLimitService);
+      mock.method(rateLimit, 'checkSend', () => Promise.resolve());
+      const beforeFailure = await prisma.message.count({
+        where: { conversationId },
+      });
+      const databaseFailure = mock.method(
+        messagesService,
+        'sendMessage',
+        async () => Promise.reject(new Error('simulated database failure')),
+      );
+      assert.deepEqual(
+        await chatAck(senderSecondSocket, 'message:send', {
+          conversationId,
+          clientMessageId: randomUUID(),
+          content: 'must not be committed',
+        }),
+        {
+          success: false,
+          code: 'CHAT_UNAVAILABLE',
+          message: 'Chat service temporarily unavailable',
+        },
+      );
+      databaseFailure.mock.restore();
+      assert.equal(
+        await prisma.message.count({ where: { conversationId } }),
+        beforeFailure,
+      );
+
+      mock.method(messageEvents, 'publish', () => {
+        throw new Error('simulated broadcast failure');
+      });
+      const recoverableMessageId = randomUUID();
+      const recoverableAck = await chatAck(senderSecondSocket, 'message:send', {
+        conversationId,
+        clientMessageId: recoverableMessageId,
+        content: 'committed before broadcast failure',
+      });
+      assert.equal(recoverableAck.success, true);
+      assert.equal(
+        await prisma.message.count({ where: { conversationId } }),
+        beforeFailure + 1,
+      );
+      assert.deepEqual(
+        await chatAck(senderSecondSocket, 'message:send', {
+          conversationId,
+          clientMessageId: recoverableMessageId,
+          content: 'committed before broadcast failure',
+        }),
+        recoverableAck,
+      );
+      mock.restoreAll();
+
       const senderReconnect = nextChatEvent(senderSocket, 'disconnect');
       senderSocket.disconnect();
       assert.equal(await senderReconnect, 'io client disconnect');
@@ -2330,7 +2544,7 @@ void describe('Registration and local login (e2e)', () => {
       ).data.items;
       assert.deepEqual(
         resyncedMessages.map(({ sequence }) => sequence),
-        Array.from({ length: 29 }, (_, index) => String(index + 1)),
+        Array.from({ length: 30 }, (_, index) => String(index + 1)),
       );
 
       const { sub, sid } = jwt.verify<{ sub: string; sid: string }>(
@@ -2343,7 +2557,7 @@ void describe('Registration and local login (e2e)', () => {
           sid,
           type: 'access',
           iat: Math.floor(Date.now() / 1000),
-          exp: Math.floor(Date.now() / 1000) + 1,
+          exp: Math.floor(Date.now() / 1000) + 3,
           jti: randomUUID(),
         },
         { secret: accessSecret, algorithm: 'HS256' },
@@ -2391,6 +2605,70 @@ void describe('Registration and local login (e2e)', () => {
       assert.equal(await recipientSecondDisconnect, 'io server disconnect');
     } finally {
       for (const socket of sockets) socket.disconnect();
+    }
+  });
+
+  void it('keeps committed messages recoverable when delivery fails or the recipient is offline', async () => {
+    const sender = await verifiedAccount();
+    const recipient = await verifiedAccount();
+    const senderSession = await newSession(sender.email);
+    const recipientSession = await newSession(recipient.email);
+    const conversation = await createDirect(
+      senderSession.access,
+      recipient.id,
+    ).expect(201);
+    const conversationId = (conversation.body as { data: { id: string } }).data
+      .id;
+    const offlineMessageId = randomUUID();
+    await sendMessage(
+      senderSession.access,
+      conversationId,
+      offlineMessageId,
+      'sent while recipient was offline',
+    ).expect(201);
+    const offlineCatchUp = await readMessages(
+      recipientSession.access,
+      conversationId,
+      { afterSequence: '0' },
+    ).expect(200);
+    assert.deepEqual(
+      (
+        offlineCatchUp.body as {
+          data: { items: Array<{ clientMessageId: string }> };
+        }
+      ).data.items.map(({ clientMessageId }) => clientMessageId),
+      [offlineMessageId],
+    );
+
+    const module = await Test.createTestingModule({ imports: [AppModule] })
+      .overrideProvider(EmailDeliveryService)
+      .useValue({ send: () => undefined })
+      .overrideProvider(CloudinaryService)
+      .useValue({})
+      .compile();
+    const restarted = module.createNestApplication({ logger: false });
+    try {
+      restarted.useGlobalPipes(new ValidationPipe());
+      restarted.useGlobalFilters(new HttpExceptionFilter());
+      restarted.use(cookieParser());
+      await restarted.listen(0);
+      const restartedHistory = await request(
+        restarted.getHttpServer() as Server,
+      )
+        .get(`/conversations/${conversationId}/messages`)
+        .set('Cookie', `accessToken=${recipientSession.access}`)
+        .query({ afterSequence: '0' })
+        .expect(200);
+      assert.deepEqual(
+        (
+          restartedHistory.body as {
+            data: { items: Array<{ clientMessageId: string }> };
+          }
+        ).data.items.map(({ clientMessageId }) => clientMessageId),
+        [offlineMessageId],
+      );
+    } finally {
+      await restarted.close();
     }
   });
 
