@@ -14,6 +14,7 @@ import * as assert from 'node:assert/strict';
 import { Server } from 'node:http';
 import { createHash, randomUUID } from 'node:crypto';
 import { after, afterEach, before, describe, it, mock } from 'node:test';
+import { io, type Socket } from 'socket.io-client';
 import * as request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { HttpExceptionFilter } from '../src/common/filters/http-exception.filter';
@@ -42,6 +43,10 @@ void describe('Registration and local login (e2e)', () => {
   const accessSecret = 'chatly-test-access-secret-32-bytes-minimum';
   const refreshSecret = 'chatly-test-refresh-secret-32-bytes-minimum';
   const frontendOrigin = 'http://localhost:3000';
+
+  type ChatAck =
+    | { success: true; data?: Record<string, unknown> }
+    | { success: false; code: string; message: string };
 
   function captureDelivery(to: string, html: string, key: string) {
     if (key.startsWith('auth/account-notice/')) {
@@ -108,6 +113,7 @@ void describe('Registration and local login (e2e)', () => {
       jwt = app.get(JwtService);
       await app.init();
       server = app.getHttpServer() as Server;
+      await app.listen(0);
     },
     { timeout: 15000 },
   );
@@ -147,6 +153,63 @@ void describe('Registration and local login (e2e)', () => {
       .get(`/conversations/${conversationId}/messages`)
       .set('Cookie', `accessToken=${access}`)
       .query(query);
+  function connectChat(access?: string, origin = frontendOrigin) {
+    const address = server.address();
+    if (!address || typeof address === 'string') {
+      throw new Error('Expected the E2E API server to listen on a TCP port');
+    }
+    const headers: Record<string, string> = {};
+    if (access) headers.Cookie = `accessToken=${access}`;
+    if (origin) headers.Origin = origin;
+
+    const socket = io(`http://127.0.0.1:${address.port}/chat`, {
+      autoConnect: false,
+      forceNew: true,
+      reconnection: false,
+      timeout: 3000,
+      transports: ['websocket'],
+      extraHeaders: headers,
+    });
+    return new Promise<Socket>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        socket.disconnect();
+        reject(new Error('Timed out connecting to the chat namespace'));
+      }, 5000);
+      socket.once('connect', () => {
+        clearTimeout(timer);
+        resolve(socket);
+      });
+      socket.once('connect_error', (error) => {
+        clearTimeout(timer);
+        socket.disconnect();
+        reject(error);
+      });
+      socket.connect();
+    });
+  }
+  function chatAck(socket: Socket, event: string, payload: unknown) {
+    return new Promise<ChatAck>((resolve, reject) => {
+      socket
+        .timeout(5000)
+        .emit(event, payload, (error: Error | null, response: ChatAck) => {
+          if (error) reject(error);
+          else resolve(response);
+        });
+    });
+  }
+  function nextChatEvent(socket: Socket, event: string) {
+    return new Promise<unknown>((resolve, reject) => {
+      const listener = (payload: unknown) => {
+        clearTimeout(timer);
+        resolve(payload);
+      };
+      const timer = setTimeout(() => {
+        socket.off(event, listener);
+        reject(new Error(`Timed out waiting for ${event}`));
+      }, 5000);
+      socket.once(event, listener);
+    });
+  }
   const refresh = (token: string) =>
     request(server)
       .post('/auth/refresh')
@@ -1138,6 +1201,266 @@ void describe('Registration and local login (e2e)', () => {
     );
     assert.equal(page.data.nextCursor, null);
     assert.equal(page.data.hasMore, false);
+  });
+
+  void it('authenticates chat sockets, authorizes rooms, broadcasts committed messages, and disconnects revoked sessions', async () => {
+    const sender = await verifiedAccount();
+    const recipient = await verifiedAccount();
+    const outsider = await verifiedAccount();
+    const senderSession = await newSession(sender.email);
+    const recipientSession = await newSession(recipient.email);
+    const outsiderSession = await newSession(outsider.email);
+    const conversation = await createDirect(
+      senderSession.access,
+      recipient.id,
+    ).expect(201);
+    const conversationId = (conversation.body as { data: { id: string } }).data
+      .id;
+    const sockets: Socket[] = [];
+
+    try {
+      await assert.rejects(connectChat());
+      await assert.rejects(
+        connectChat(senderSession.access, 'http://evil.test'),
+      );
+      await assert.rejects(connectChat(senderSession.access, ''));
+
+      const senderSocket = await connectChat(senderSession.access);
+      sockets.push(senderSocket);
+      const senderSecondSocket = await connectChat(senderSession.access);
+      sockets.push(senderSecondSocket);
+      const recipientSocket = await connectChat(recipientSession.access);
+      sockets.push(recipientSocket);
+      const outsiderSocket = await connectChat(outsiderSession.access);
+      sockets.push(outsiderSocket);
+
+      const senderJoin = await chatAck(senderSocket, 'conversation:join', {
+        conversationId,
+      });
+      assert.deepEqual(senderJoin, { success: true });
+      const recipientJoin = await chatAck(
+        recipientSocket,
+        'conversation:join',
+        { conversationId },
+      );
+      assert.deepEqual(recipientJoin, { success: true });
+      const outsiderJoin = await chatAck(outsiderSocket, 'conversation:join', {
+        conversationId,
+      });
+      assert.deepEqual(outsiderJoin, {
+        success: false,
+        code: 'CONVERSATION_NOT_FOUND',
+        message: 'Conversation not found',
+      });
+
+      const clientMessageId = randomUUID();
+      const forged = await chatAck(senderSocket, 'message:send', {
+        conversationId,
+        clientMessageId,
+        senderId: outsider.id,
+        content: 'forged sender',
+      });
+      assert.deepEqual(forged, {
+        success: false,
+        code: 'INVALID_PAYLOAD',
+        message: 'Invalid event payload',
+      });
+      assert.equal(
+        await prisma.message.count({ where: { conversationId } }),
+        0,
+      );
+
+      let senderDeliveries = 0;
+      let senderSecondDeliveries = 0;
+      let recipientDeliveries = 0;
+      senderSocket.on('message:new', () => senderDeliveries++);
+      senderSecondSocket.on('message:new', () => senderSecondDeliveries++);
+      recipientSocket.on('message:new', () => recipientDeliveries++);
+      const senderEvent = nextChatEvent(senderSocket, 'message:new');
+      const senderSecondEvent = nextChatEvent(
+        senderSecondSocket,
+        'message:new',
+      );
+      const recipientEvent = nextChatEvent(recipientSocket, 'message:new');
+      const senderConversationUpdate = nextChatEvent(
+        senderSocket,
+        'conversation:updated',
+      );
+      const sent = await chatAck(senderSocket, 'message:send', {
+        conversationId,
+        clientMessageId,
+        content: 'real-time hello',
+      });
+      assert.equal(sent.success, true);
+      if (!sent.success) throw new Error('Expected chat send ACK success');
+      const persistedMessage = sent.data;
+      assert.equal(persistedMessage?.senderId, sender.id);
+      assert.equal(persistedMessage?.sequence, '1');
+      const events = await Promise.all([
+        senderEvent,
+        senderSecondEvent,
+        recipientEvent,
+        senderConversationUpdate,
+      ]);
+      assert.deepEqual(events[0], persistedMessage);
+      assert.deepEqual(events[1], persistedMessage);
+      assert.deepEqual(events[2], persistedMessage);
+      assert.deepEqual(events[3], {
+        conversationId,
+        lastMessageAt: persistedMessage?.createdAt,
+        lastSequence: '1',
+      });
+      assert.equal(
+        await prisma.message.count({ where: { conversationId } }),
+        1,
+      );
+
+      const replay = await chatAck(senderSocket, 'message:send', {
+        conversationId,
+        clientMessageId,
+        content: 'real-time hello',
+      });
+      assert.deepEqual(replay, { success: true, data: persistedMessage });
+      await new Promise<void>((resolve) => setTimeout(resolve, 100));
+      assert.equal(senderDeliveries, 1);
+      assert.equal(senderSecondDeliveries, 1);
+      assert.equal(recipientDeliveries, 1);
+
+      const loadDurations: number[] = [];
+      const loadStarted = performance.now();
+      const concurrentAcks = await Promise.all(
+        Array.from({ length: 12 }, async () => {
+          const startedAt = performance.now();
+          const response = await chatAck(senderSocket, 'message:send', {
+            conversationId,
+            clientMessageId: randomUUID(),
+            content: 'concurrent load probe',
+          });
+          loadDurations.push(performance.now() - startedAt);
+          return response;
+        }),
+      );
+      const loadElapsed = performance.now() - loadStarted;
+      assert.ok(concurrentAcks.every((response) => response.success));
+      const sortedLatencies = loadDurations.slice().sort((a, b) => a - b);
+      const p50 = sortedLatencies[Math.floor(sortedLatencies.length * 0.5)];
+      const p95 = sortedLatencies[Math.ceil(sortedLatencies.length * 0.95) - 1];
+      process.stdout.write(
+        `[chat-load-baseline] 12 concurrent sends: total=${loadElapsed.toFixed(1)}ms p50=${p50?.toFixed(1)}ms p95=${p95?.toFixed(1)}ms\n`,
+      );
+      const loadMessages = await prisma.message.findMany({
+        where: { conversationId },
+        orderBy: { sequence: 'asc' },
+        select: { sequence: true },
+      });
+      assert.equal(loadMessages.length, 13);
+      assert.deepEqual(
+        loadMessages.map(({ sequence }) => sequence),
+        Array.from({ length: 13 }, (_, index) => BigInt(index + 1)),
+      );
+
+      const finalQuotaSends = await Promise.all(
+        Array.from({ length: 16 }, () =>
+          chatAck(senderSocket, 'message:send', {
+            conversationId,
+            clientMessageId: randomUUID(),
+            content: 'rate limit boundary probe',
+          }),
+        ),
+      );
+      assert.ok(finalQuotaSends.every((response) => response.success));
+      assert.deepEqual(
+        await chatAck(senderSocket, 'message:send', {
+          conversationId,
+          clientMessageId: randomUUID(),
+          content: 'one beyond quota',
+        }),
+        {
+          success: false,
+          code: 'RATE_LIMITED',
+          message: 'Too many requests. Try again later.',
+        },
+      );
+
+      const senderReconnect = nextChatEvent(senderSocket, 'disconnect');
+      senderSocket.disconnect();
+      assert.equal(await senderReconnect, 'io client disconnect');
+      const reconnectedSocket = await connectChat(senderSession.access);
+      sockets.push(reconnectedSocket);
+      const resynced = await readMessages(
+        senderSession.access,
+        conversationId,
+        { afterSequence: '0', limit: '100' },
+      ).expect(200);
+      const resyncedMessages = (
+        resynced.body as {
+          data: { items: Array<{ sequence: string }> };
+        }
+      ).data.items;
+      assert.deepEqual(
+        resyncedMessages.map(({ sequence }) => sequence),
+        Array.from({ length: 29 }, (_, index) => String(index + 1)),
+      );
+
+      const { sub, sid } = jwt.verify<{ sub: string; sid: string }>(
+        recipientSession.access,
+        { secret: accessSecret },
+      );
+      const shortLivedAccess = jwt.sign(
+        {
+          sub,
+          sid,
+          type: 'access',
+          iat: Math.floor(Date.now() / 1000),
+          exp: Math.floor(Date.now() / 1000) + 1,
+          jti: randomUUID(),
+        },
+        { secret: accessSecret, algorithm: 'HS256' },
+      );
+      const expiringSocket = await connectChat(shortLivedAccess);
+      sockets.push(expiringSocket);
+      assert.equal(
+        await nextChatEvent(expiringSocket, 'disconnect'),
+        'io server disconnect',
+      );
+
+      const senderSecondDisconnect = nextChatEvent(
+        senderSecondSocket,
+        'disconnect',
+      );
+      const reconnectedDisconnect = nextChatEvent(
+        reconnectedSocket,
+        'disconnect',
+      );
+      await logout(senderSession.access).expect(200);
+      assert.equal(await senderSecondDisconnect, 'io server disconnect');
+      assert.equal(await reconnectedDisconnect, 'io server disconnect');
+      assert.equal(recipientSocket.connected, true);
+
+      const recipientLeave = await chatAck(
+        recipientSocket,
+        'conversation:leave',
+        { conversationId },
+      );
+      assert.deepEqual(recipientLeave, { success: true });
+      assert.equal(recipientSocket.connected, true);
+
+      const recipientSecondSession = await newSession(recipient.email);
+      const recipientSecondSocket = await connectChat(
+        recipientSecondSession.access,
+      );
+      sockets.push(recipientSecondSocket);
+      const recipientDisconnect = nextChatEvent(recipientSocket, 'disconnect');
+      const recipientSecondDisconnect = nextChatEvent(
+        recipientSecondSocket,
+        'disconnect',
+      );
+      await logout(recipientSecondSession.access, true).expect(200);
+      assert.equal(await recipientDisconnect, 'io server disconnect');
+      assert.equal(await recipientSecondDisconnect, 'io server disconnect');
+    } finally {
+      for (const socket of sockets) socket.disconnect();
+    }
   });
 
   void it('rotates the refresh token, keeps the original expiry, and revokes on reuse', async () => {

@@ -10,6 +10,7 @@ import { HealthController } from './infrastructure/health.controller';
 import { UsersModule } from './modules/users/users.module';
 import { ConversationsModule } from './modules/conversations/conversations.module';
 import { MessagesModule } from './modules/messages/messages.module';
+import { ChatModule } from './modules/chat/chat.module';
 
 @Module({
   imports: [
@@ -23,6 +24,7 @@ import { MessagesModule } from './modules/messages/messages.module';
     UsersModule,
     ConversationsModule,
     MessagesModule,
+    ChatModule,
     QueueModule,
     MailModule,
   ],

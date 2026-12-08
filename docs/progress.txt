@@ -91,3 +91,38 @@ Perubahan pada tahap analisis
 - Memperluas exception filter agar meneruskan error `code` yang eksplisit dan aman ke response; menambahkan unit test service serta E2E untuk auth/CSRF, batas konten, idempotency paralel, konflik, membership, sequence paralel, history dan catch-up.
 - Verifikasi pada PostgreSQL 16 dan Redis `noeviction` sementara: 28/28 API E2E, 29/29 unit test (9 suite), `pnpm run build`, TypeScript, ESLint seluruh API, Prisma validate, dan migration status lulus. Tidak ada schema/migration baru untuk Phase 4; database test dibuang setelah validasi.
 - Memperbarui kontrak dan checklist Phase 4 pada PRD. Phase 5 (Socket.IO, gateway, broadcast, rate limiting realtime) belum dimulai.
+
+
+7 Desember 2026 — Phase 5 Real-time chat (P0)
+- Memasang `@nestjs/websockets`, `@nestjs/platform-socket.io`, `socket.io`, `socket.io-client`, serta parser cookie bertipe; versi Nest Socket.IO mengikuti major v11 pada repository.
+- Menambahkan `ChatModule` dan `ChatGateway` namespace `/chat`. Handshake memerlukan cookie access yang valid, JWT HS256, sesi aktif di PostgreSQL dan `Origin` yang sama persis dengan `FRONTEND_URL`. Tidak menerima token lewat query string. Jika `FRONTEND_URL` kosong, koneksi WebSocket gagal secara tertutup; isi dengan origin frontend sebelum menjalankan fitur.
+- Server otomatis memasukkan socket ke `user:{userId}` dan room sesi internal. `conversation:join` memeriksa membership sebelum masuk `conversation:{conversationId}`; `conversation:leave` hanya meninggalkan room. Setiap event tetap memeriksa sesi aktif dan operasi kirim tetap mengotorisasi membership dalam `MessagesService`.
+- `message:send` menggunakan DTO ketat (UUID, nonblank, maksimum 4.000 karakter; sender tidak dapat dipasok client), limit payload Socket.IO 16 KiB, ACK sesudah commit, dan broadcast `message:new` serta `conversation:updated` hanya untuk pesan baru. Retry idempotent mengembalikan ACK pesan lama tanpa broadcast ulang. Broadcast memakai user rooms agar perangkat lain user tetap menerima pesan.
+- Reconnect mengautentikasi ulang cookie, bergabung kembali ke user room, dan client mengisi pesan tertinggal melalui REST `afterSequence`; deduplikasi client dilakukan berdasarkan `message.id`. Expiry access token menjadwalkan disconnect. Logout, logout-all, reuse refresh token dan reset password memicu pencabutan socket pada proses API lokal; semua event juga mengecek sesi aktif. Notifier saat ini in-process; multi-instance memerlukan distribusi revocation dan Socket.IO adapter yang masuk Phase 8.
+- Menambahkan origin check pada CORS dan `allowRequest`, serta rate limit Redis atomik: koneksi 20/IP/menit, join 60/user/menit, send 30/user/menit dengan key HMAC. Kegagalan Redis menolak operasi secara eksplisit. Gateway tidak menulis payload pesan atau cookie/token ke log.
+- Cara pakai browser (cookie access dikirim otomatis; jangan mengirim token sebagai query):
+  ```ts
+  import { io } from 'socket.io-client';
+
+  const socket = io(`${API_ORIGIN}/chat`, { withCredentials: true });
+  socket.on('message:new', (message) => upsertById(message));
+  socket.on('conversation:updated', refreshConversationPreview);
+
+  socket.emit('conversation:join', { conversationId }, (ack) => {
+    if (!ack.success) console.error(ack.code, ack.message);
+  });
+  socket.timeout(5000).emit(
+    'message:send',
+    { conversationId, clientMessageId: crypto.randomUUID(), content: 'Halo!' },
+    (error, ack) => {
+      if (error) return; // timeout: retry memakai clientMessageId yang sama
+      if (!ack.success) console.error(ack.code, ack.message);
+      else upsertById(ack.data); // ACK dan event dapat membawa message yang sama
+    },
+  );
+  ```
+- Setelah reconnect, ambil sequence terakhir yang diketahui dan panggil `GET /conversations/:id/messages?afterSequence=<sequence>&limit=100` dengan kredensial cookie; proses `items` berurutan dan deduplikasi dengan ID pesan. `conversation:leave` tidak mengubah membership percakapan.
+- E2E mencakup tanpa cookie/origin salah, dua user dan beberapa socket, nonmember, payload sender forged, ACK dan broadcast setelah persist, retry tanpa broadcast ganda, batas kuota, token expiry, logout/logout-all, reconnect dan catch-up. Pada PostgreSQL 16 dan Redis `noeviction` terisolasi: 29/29 E2E dan 29/29 unit test lulus.
+- Smoke-load lokal satu instance untuk 12 `message:send` paralel: total 128.2 ms, p50 95.9 ms, p95 126.8 ms (Node v24.12, PostgreSQL 16 dan Redis Docker lokal). Hasil ini baseline pengembangan, bukan kapasitas produksi.
+- `pnpm run build`, `pnpm exec tsc --noEmit --incremental false`, ESLint seluruh API, Prisma validate dan migration status lulus; `pnpm run test:startup` lulus 1/1. Log test diperiksa: tidak mengandung cookie/token maupun isi pesan uji. Container PostgreSQL/Redis uji dihapus setelah validasi.
+- PRD Phase 5 dan panduan pemakaian ini diperbarui. Phase 6 P1 dan Phase 8 multi-instance/Redis adapter tidak dikerjakan.
