@@ -15,7 +15,7 @@ export const viewport: Viewport = { themeColor: '#25D366', viewportFit: 'cover' 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en">
-      <body><DemoProvider><div className="screen">{children}</div></DemoProvider></body>
+      <body><DemoProvider><div className="screen relative flex w-full flex-col overflow-hidden">{children}</div></DemoProvider></body>
     </html>
   );
 }

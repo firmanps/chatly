@@ -1,3 +1,5 @@
+@import 'tailwindcss';
+
 :root {
   --surface: #fff;
   --text: oklch(12.9% .042 264.695);
@@ -24,7 +26,7 @@ button:disabled { cursor: default; }
 svg { display: block; flex-shrink: 0; }
 :focus-visible { outline: 2px solid var(--green); outline-offset: 3px; }
 
-.screen { position: relative; display: flex; flex-direction: column; width: 100%; max-width: 480px; height: 100dvh; margin: auto; overflow: hidden; background: var(--surface); }
+.screen { max-width: 480px; height: 100dvh; margin: auto; background: var(--surface); }
 @media (min-width: 640px) { .screen { border-inline: 1px solid var(--border); } }
 .brand-mark { display: block; flex: none; width: 48px; height: 48px; background: url('./icon.svg') center / contain no-repeat; }
 .icon-button { display: grid; place-items: center; flex: none; width: 40px; height: 40px; border-radius: 50%; }
