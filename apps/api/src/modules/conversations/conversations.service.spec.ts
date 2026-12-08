@@ -27,6 +27,7 @@ type ConversationRecord = {
   createdAt: Date;
   members: Array<{
     user: { id: string; name: string; avatar: string | null };
+    lastReadSequence: bigint;
   }>;
   messages: Array<{
     id: string;
@@ -51,6 +52,14 @@ describe('ConversationsService', () => {
         Promise<{ id: string; type: 'DIRECT' | 'GROUP' }>,
         [Prisma.ConversationCreateArgs]
       >(),
+      findMany: jest.fn<
+        Promise<ConversationRecord[]>,
+        [Prisma.ConversationFindManyArgs]
+      >(),
+      findFirst: jest.fn<
+        Promise<ConversationRecord | null>,
+        [Prisma.ConversationFindFirstArgs]
+      >(),
     },
     conversationMember: {
       createMany: jest.fn<
@@ -58,6 +67,7 @@ describe('ConversationsService', () => {
         [Prisma.ConversationMemberCreateManyArgs]
       >(),
     },
+    $queryRaw: jest.fn().mockResolvedValue([]),
   };
   const transaction = jest.fn(
     <T>(callback: (client: typeof transactionClient) => Promise<T>) =>
@@ -76,14 +86,8 @@ describe('ConversationsService', () => {
         Promise<DirectRecord | null>,
         [Prisma.ConversationFindUniqueArgs]
       >(),
-      findMany: jest.fn<
-        Promise<ConversationRecord[]>,
-        [Prisma.ConversationFindManyArgs]
-      >(),
-      findFirst: jest.fn<
-        Promise<ConversationRecord | null>,
-        [Prisma.ConversationFindFirstArgs]
-      >(),
+      findMany: transactionClient.conversation.findMany,
+      findFirst: transactionClient.conversation.findFirst,
     },
     conversationMember: {
       createMany: transactionClient.conversationMember.createMany,
@@ -183,6 +187,7 @@ describe('ConversationsService', () => {
         createdAt,
         members: [
           {
+            lastReadSequence: 0n,
             user: {
               id: recipientId,
               name: 'Recipient',
@@ -224,6 +229,8 @@ describe('ConversationsService', () => {
         name: null,
         participants: [{ id: recipientId, name: 'Recipient', avatar: null }],
         lastSequence: '0',
+        readPointers: [{ userId: recipientId, sequence: '0' }],
+        unreadCount: 0,
         lastMessageAt: null,
         createdAt,
         lastMessage: null,

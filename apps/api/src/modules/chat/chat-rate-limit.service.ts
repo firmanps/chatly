@@ -26,6 +26,10 @@ export class ChatRateLimitService {
     await this.consume('send', 'user', userId, 30);
   }
 
+  async checkTyping(userId: string): Promise<void> {
+    await this.consume('typing', 'user', userId, 120);
+  }
+
   private async consume(
     action: string,
     dimension: string,
