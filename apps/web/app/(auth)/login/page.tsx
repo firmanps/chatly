@@ -2,8 +2,8 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useEffect, useState, type FormEvent } from 'react';
-import { authApi, readSession } from '@/app/lib/auth-api';
+import type { FormEvent } from 'react';
+import { authApi } from '@/app/lib/auth-api';
 import { saveAuthFlow, useAuthFlow } from '@/app/lib/auth-flow';
 import { useAuthAction } from '@/app/lib/use-auth-action';
 import { AuthFrame } from '@/components/auth-frame';
@@ -36,7 +36,6 @@ export default function LoginPage() {
   const router = useRouter();
   const flow = useAuthFlow();
   const { error, pending, run } = useAuthAction();
-  const [checking, setChecking] = useState(true);
   const notice =
     flow?.type === 'notice'
       ? flow.reason === 'verified'
@@ -44,26 +43,8 @@ export default function LoginPage() {
         : 'Password updated. Log in with your new password.'
       : null;
 
-  useEffect(() => {
-    let active = true;
-    void readSession().then(
-      (profile) => {
-        if (!active) return;
-        if (profile) router.replace('/chats');
-        else setChecking(false);
-      },
-      () => {
-        if (active) setChecking(false);
-      },
-    );
-    return () => {
-      active = false;
-    };
-  }, [router]);
-
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (checking) return;
     const data = new FormData(event.currentTarget);
     void run(async () => {
       await authApi.login(
@@ -100,7 +81,7 @@ export default function LoginPage() {
         <div className="forgot-link">
           <Link href="/forgot-password">Forgot password?</Link>
         </div>
-        <button className="primary" disabled={pending || checking}>
+        <button className="primary" disabled={pending}>
           {pending ? 'Please wait…' : 'Log in'}
         </button>
       </form>

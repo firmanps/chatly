@@ -1,4 +1,6 @@
-const apiUrl = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4002').replace(/\/+$/, '');
+import { apiClient } from './api-client';
+import { isAxiosError, type InternalAxiosRequestConfig } from 'axios';
+import { saveAuthFlow } from './auth-flow';
 
 export interface AuthProfile {
   id: string;
@@ -15,30 +17,27 @@ export class AuthError extends Error {
 }
 
 async function request<T>(path: string, method: 'GET' | 'POST', body?: object): Promise<T> {
-  const headers = new Headers();
-  if (method === 'POST') headers.set('X-CSRF-Protection', '1');
-  if (body) headers.set('Content-Type', 'application/json');
-
-  let response: Response;
+  let response;
   try {
-    response = await fetch(`${apiUrl}/auth${path}`, {
+    response = await apiClient.request<{
+      success?: boolean;
+      data?: T;
+      message?: string | string[];
+    } | null>({
+      url: `/auth${path}`,
       method,
-      headers,
-      body: body ? JSON.stringify(body) : undefined,
-      credentials: 'include',
-      cache: 'no-store',
-      signal: AbortSignal.timeout(15000),
+      headers: method === 'POST'
+        ? { 'X-CSRF-Protection': '1', 'Content-Type': 'application/json' }
+        : undefined,
+      data: body,
+      validateStatus: () => true,
     });
   } catch {
     throw new AuthError(0, 'Could not reach the authentication service. Try again.');
   }
 
-  const result = await response.json().catch(() => null) as {
-    success?: boolean;
-    data?: T;
-    message?: string | string[];
-  } | null;
-  if (!response.ok || result?.success !== true) {
+  const result = response.data;
+  if (response.status >= 400 || result?.success !== true) {
     const message = Array.isArray(result?.message) ? result.message.join(' ') : result?.message;
     throw new AuthError(
       response.status,
@@ -59,7 +58,7 @@ export const authApi = {
   reset: (email: string, code: string, newPassword: string) =>
     request('/reset-password', 'POST', { email, code, newPassword }),
   logout: () => request('/logout', 'POST'),
-  googleUrl: `${apiUrl}/auth/google`,
+  googleUrl: '/api/auth/google',
 };
 
 async function readProfile() {
@@ -72,6 +71,17 @@ async function readProfile() {
 }
 
 let pendingSession: Promise<AuthProfile | null> | undefined;
+export const sessionEndedEvent = 'chatly:session-ended';
+
+function notifySessionEnded() {
+  saveAuthFlow(null);
+  window.dispatchEvent(new Event(sessionEndedEvent));
+  try {
+    localStorage.setItem(sessionEndedEvent, crypto.randomUUID());
+  } catch {
+    // The current tab still receives the event if storage is unavailable.
+  }
+}
 
 async function loadSession() {
   const profile = await readProfile();
@@ -100,6 +110,31 @@ export function readSession(): Promise<AuthProfile | null> {
   return pendingSession;
 }
 
+type RetryableRequest = InternalAxiosRequestConfig & { sessionRetried?: boolean };
+
+apiClient.interceptors.response.use(undefined, async (error: unknown) => {
+  if (typeof window === 'undefined' || !isAxiosError(error)) throw error;
+  const config: RetryableRequest | undefined = error.config;
+  if (
+    error.response?.status !== 401 ||
+    !config?.url?.startsWith('/') ||
+    config.url.startsWith('//') ||
+    config.url.startsWith('/auth') ||
+    config.sessionRetried ||
+    config.signal?.aborted
+  ) {
+    throw error;
+  }
+
+  if (!(await readSession())) {
+    notifySessionEnded();
+    throw error;
+  }
+  if (config.signal?.aborted) throw error;
+  config.sessionRetried = true;
+  return apiClient.request(config);
+});
+
 export async function logout() {
   try {
     await authApi.logout();
@@ -107,4 +142,5 @@ export async function logout() {
     if (!(error instanceof AuthError) || error.status !== 401) throw error;
     if (await readSession()) await authApi.logout();
   }
+  notifySessionEnded();
 }
