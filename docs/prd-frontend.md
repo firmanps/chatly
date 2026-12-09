@@ -106,7 +106,7 @@ Route UI tidak harus sama dengan path backend. Gunakan modal/drawer untuk new ch
 
 ### UI states wajib
 
-- Loading skeleton, empty list, error + retry, offline/reconnecting, forbidden/not found, session expired.
+- Loading skeleton, empty list, error + retry untuk fitur, offline/reconnecting, forbidden/not found. Jika autentikasi gagal memvalidasi route protected, redirect ke `/login`; jangan render halaman auth error/retry terpisah.
 - Empty chat menunjukkan ajakan memulai percakapan; jangan memakai data dummy sebagai hasil API.
 - Incoming/outgoing bubble, timestamp, pending/failed/sent, edited, deleted tombstone, reply preview, unread badge.
 - `sent` berarti server mengonfirmasi persistensi, bukan delivery ke perangkat penerima. Read indicator hanya berdasarkan read pointer backend; jangan membuat status delivered yang tidak didukung.
@@ -123,20 +123,20 @@ Route UI tidak harus sama dengan path backend. Gunakan modal/drawer untuk new ch
 | F-A05 | Refresh           | Maksimal satu refresh aktif dalam satu tab; request 401 yang eligible antre dan retry sekali; hindari infinite loop                |
 | F-A06 | Logout            | Panggil endpoint existing; hentikan socket, batalkan request, bersihkan query/cache dan state privat; redirect login               |
 | F-A07 | Password recovery | Form dan redirect sesuai kontrak aktual; tidak mengasumsikan bentuk token/OTP recovery                                             |
-| F-A08 | Session revoked   | Jika refresh ditolak secara definitif, keluar; kegagalan jaringan sementara tidak otomatis dianggap sesi dicabut                   |
+| F-A08 | Session invalid/unavailable | Jika sesi tidak dapat divalidasi atau dipulihkan, bersihkan state/cache privat dan redirect langsung ke `/login`; jangan tampilkan halaman auth error/retry di route protected. Cookie tidak otomatis dihapus hanya karena upstream sementara tidak tersedia. |
 
 ### Integrasi auth
 
 Endpoint pasti untuk current user dirujuk sebagai `/auth/me` dalam PRD backend, dengan catatan harus diverifikasi. Register `/auth/register`, verify `/auth/verify-email`, resend `/auth/resend-otp`, login `/auth/login`, refresh `/auth/refresh`, logout `/auth/logout`, Google dan recovery mengikuti dokumentasi auth lama dan harus dicocokkan dengan `/docs-json`, controller serta DTO aktual. Jangan menebak payload OAuth, refresh, reset, atau callback. Gunakan redirect browser ke endpoint OAuth BFF same-origin dan hanya menerima return URL yang aman; callback juga melalui BFF same-origin. Registrasi pending tidak sama dengan sesi login.
 
-Cookie access aktual bernama `accessToken` menurut PRD backend. Nama refresh, OAuth state cookie, Path, Domain dan semua atribut harus diaudit dari controller aktual sebelum coding. NestJS tetap menerbitkan, merotasi dan menghapus cookie; BFF meneruskan Set-Cookie pada response origin web. Browser tidak membaca token melalui JS/localStorage/sessionStorage; token tidak dikembalikan dalam JSON.
+Cookie access aktual bernama `accessToken` menurut PRD backend. Keberadaan cookie saja tidak membuktikan token valid: current-user check tetap harus berhasil melalui BFF. Nama refresh, OAuth state cookie, Path, Domain dan semua atribut harus diaudit dari controller aktual sebelum coding. NestJS tetap menerbitkan, merotasi dan menghapus cookie; BFF meneruskan Set-Cookie pada response origin web. Browser tidak membaca token melalui JS/localStorage/sessionStorage; token tidak dikembalikan dalam JSON.
 
 - Access cookie harus mencakup `/api`, `/socket.io/` dan halaman protected bila SSR memerlukannya; gunakan Path `/`. Refresh cookie dibatasi pada `/api/auth` jika kompatibel dengan seluruh endpoint refresh/logout yang membutuhkan cookie tersebut. Mapping dari upstream `/auth` (atau prefix aktual) ke `/api/auth` dilakukan konsisten saat set, rotation dan clear; pertahankan expiry, Secure di HTTPS, HttpOnly, SameSite sesuai kontrak. Jangan menciptakan cookie duplikat dengan path berbeda; uji migrasi/clear cookie lama bila ada.
 - BFF membaca cookie request dan meneruskan hanya cookie yang diperlukan per endpoint. Tidak memforward refresh token ke resource biasa atau gateway Socket.IO. Next.js server tidak dapat memulihkan cookie yang belum dikirim browser. Protected layout dapat memeriksa current user lewat server-only service; jika refresh diperlukan, gunakan Route Handler/browser bootstrap agar Set-Cookie baru benar-benar sampai ke browser. Jangan mencoba set cookie dari Server Component render.
 - Gunakan `X-CSRF-Protection: 1` sesuai backend, termasuk upload dan auth bila diwajibkan. Validasi Origin pada BFF dan backend; same-origin tidak menghilangkan CSRF. Jangan mengubah SameSite menjadi None hanya untuk mengatasi konfigurasi.
 - OAuth: browser navigasi `/api/auth/...` sesuai route aktual. Untuk local development, Google redirect URI harus menunjuk callback pada origin local same-origin proxy (bukan NestJS); relay state/PKCE cookie, query callback, Set-Cookie dan Location yang diizinkan. Izinkan redirect provider Google yang diperlukan dan redirect akhir ke path web aman; jangan bocorkan code/token/internal URL melalui error/log. Audit juga URL reset password dari email agar menunjuk web. Konfigurasi OAuth/backend callback untuk production di luar scope.
 
-Refresh: interceptor hanya untuk protected request yang gagal karena autentikasi, bukan login/register atau request refresh itu sendiri. Gunakan instance refresh terpisah atau skip flag; satu retry per request. Koordinasikan multi-tab (misalnya Web Locks bila tersedia atau mekanisme yang didukung backend); setelah memperoleh lock, cek ulang sesi sebelum melakukan rotation. Uji dua tab agar tidak mencabut sesi karena refresh bersamaan. Jangan otomatis retry mutasi non-idempotent setelah network timeout.
+Refresh: interceptor hanya untuk protected request yang gagal karena autentikasi, bukan login/register atau request refresh itu sendiri. Gunakan instance refresh terpisah atau skip flag; satu retry per request. Koordinasikan multi-tab (misalnya Web Locks bila tersedia atau mekanisme yang didukung backend); setelah memperoleh lock, cek ulang sesi sebelum melakukan rotation. Uji dua tab agar tidak mencabut sesi karena refresh bersamaan. Jika current-user check atau pemulihan sesi gagal, redirect route protected ke `/login` tanpa halaman retry perantara; kegagalan login akibat layanan tidak tersedia ditangani pada form login. Jangan otomatis retry mutasi non-idempotent setelah network timeout.
 
 ## 6. User & profile (P0/P2)
 
@@ -412,9 +412,13 @@ BFF lokal tidak meneruskan klaim IP dari browser. Konfigurasikan kredensial OAut
 ### FE Phase 2 — Profile, user search dan conversations
 
 - [x] Profile, status email, update nama, reset password inline, dan penautan Google
-- [ ] Search user dengan pagination dan debounce
-- [ ] Create/open DIRECT, conversation list dan detail
-- [ ] Responsive chat shell, empty/loading/error states
+- [x] Search user dengan pagination dan debounce
+- [x] Create/open DIRECT, conversation list dan detail
+- [x] Responsive chat shell, empty/loading/error states
+
+**Implementasi Phase 2.** `/search` mencari nama mulai dari dua karakter dengan debounce 300 ms, membatalkan request lama, dan memuat halaman berikutnya lewat cursor server. Hasil hanya memakai profil publik. Alur DIRECT membuka ID percakapan dari respons 200 atau 201. Daftar tetap di `/chats`, sedangkan detail di `/chat/[id]`. Daftar menampilkan preview, waktu, dan unread dari server. Detail memeriksa akses ulang sebelum menampilkan data. Mobile dan tablet memakai satu panel, desktop menampilkan daftar dan detail berdampingan. History, composer, dan realtime mengikuti Phase 3.
+
+**Verifikasi 9 Desember 2026.** `pnpm --filter web test:phase2:contract` lulus 2/2 dengan upstream mock. `pnpm --filter web test:phase2:browser` lulus di Chrome dengan API simulasi untuk FT08, FT09, FT18, reload, back navigation, dan layout 360/768/1280 px. Dua tes E2E backend terarah lulus pada PostgreSQL dan Redis terisolasi, termasuk pencarian profil publik, DIRECT satu ID ketika dua akun membuka chat bersamaan, dan 404 untuk nonmember. Uji Chrome memakai respons simulasi, sementara otorisasi dan konkurensi diverifikasi lewat E2E backend.
 
 ### FE Phase 3 — Text chat & realtime (P0 release gate)
 

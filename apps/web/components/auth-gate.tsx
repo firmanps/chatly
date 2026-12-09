@@ -1,7 +1,5 @@
 'use client';
 
-import { Button } from '@/components/ui/button';
-import { ErrorAlert } from '@/components/error-alert';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   createContext,
@@ -11,9 +9,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { DemoProvider } from './demo-provider';
 import {
-  AuthError,
   readSession,
   sessionEndedEvent,
   type AuthProfile,
@@ -22,8 +18,6 @@ import { saveAuthFlow } from '@/app/lib/auth-flow';
 
 const AuthContext = createContext<{
   profile: AuthProfile | null;
-  error: string;
-  retry: () => void;
   updateProfile: (update: Pick<AuthProfile, 'id' | 'name' | 'avatar'>) => void;
 } | null>(null);
 
@@ -36,8 +30,6 @@ export function AuthProvider({
 }) {
   const queryClient = useQueryClient();
   const [profile, setProfile] = useState(initialProfile);
-  const [error, setError] = useState('');
-  const [attempt, setAttempt] = useState(0);
   const profileRevision = useRef(0);
 
   useEffect(() => {
@@ -46,7 +38,6 @@ export function AuthProvider({
       active = false;
       queryClient.clear();
       setProfile(null);
-      setError('');
       saveAuthFlow(null);
       window.location.replace('/login');
     }
@@ -61,18 +52,12 @@ export function AuthProvider({
           if (!active) return;
           if (result) {
             if (profileRevision.current === revision) setProfile(result);
-            setError('');
           } else {
             endSession();
           }
         },
-        (failure) => {
-          if (active)
-            setError(
-              failure instanceof AuthError
-                ? failure.message
-                : 'Could not check your session.',
-            );
+        () => {
+          if (active) endSession();
         },
       );
     }
@@ -82,7 +67,7 @@ export function AuthProvider({
     function onPageShow(event: PageTransitionEvent) {
       if (event.persisted) check();
     }
-    if (!initialProfile || attempt > 0) check();
+    if (!initialProfile) check();
     document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('pageshow', onPageShow);
     window.addEventListener(sessionEndedEvent, endSession);
@@ -94,12 +79,7 @@ export function AuthProvider({
       window.removeEventListener(sessionEndedEvent, endSession);
       window.removeEventListener('storage', onStorage);
     };
-  }, [attempt, initialProfile, queryClient]);
-
-  function retry() {
-    setError('');
-    setAttempt((value) => value + 1);
-  }
+  }, [initialProfile, queryClient]);
 
   function updateProfile(update: Pick<AuthProfile, 'id' | 'name' | 'avatar'>) {
     profileRevision.current++;
@@ -109,10 +89,8 @@ export function AuthProvider({
   }
 
   return (
-    <AuthContext.Provider value={{ profile, error, retry, updateProfile }}>
-      <DemoProvider key={profile?.id ?? 'anonymous'} account={profile}>
-        {children}
-      </DemoProvider>
+    <AuthContext.Provider value={{ profile, updateProfile }}>
+      {children}
     </AuthContext.Provider>
   );
 }
@@ -135,14 +113,5 @@ export function ProtectedPage({
   if (!session) throw new Error('AuthProvider is required.');
 
   if (session.profile) return children;
-  if (session.error)
-    return (
-      <main className="empty-state">
-        <ErrorAlert message={session.error} />
-        <Button className="primary empty-action" onClick={session.retry}>
-          Try again
-        </Button>
-      </main>
-    );
   return fallback;
 }

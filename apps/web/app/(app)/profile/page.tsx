@@ -11,6 +11,7 @@ import { Camera, LogOut, Mail, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { useRef, useState, type FormEvent } from 'react';
 import { AuthError, logout } from '@/app/lib/auth-api';
 import { profileApi } from '@/app/lib/profile-api';
+import { avatarUrl } from '@/app/lib/avatar-url';
 import { useAuthAction } from '@/app/lib/use-auth-action';
 import { Avatar } from '@/components/avatar';
 import { ProtectedPage, useActiveProfile } from '@/components/auth-gate';
@@ -23,23 +24,6 @@ import { ProfileSecurity } from './profile-security';
 const imageTypes = ['image/jpeg', 'image/png', 'image/webp'];
 const maxAvatarBytes = 2 * 1024 * 1024;
 const avatarRequirements = 'Choose a JPEG, PNG, or WebP image up to 2 MiB.';
-
-function avatarUrl(value: string | null) {
-  if (!value) return undefined;
-  try {
-    const url = new URL(value);
-    if (
-      url.protocol === 'https:' &&
-      !url.username &&
-      !url.password &&
-      ['res.cloudinary.com', 'lh3.googleusercontent.com'].includes(url.hostname)
-    ) {
-      return url.href;
-    }
-  } catch {
-    return undefined;
-  }
-}
 
 function ProfileContent() {
   const { profile, updateProfile } = useActiveProfile();

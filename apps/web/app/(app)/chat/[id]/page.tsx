@@ -1,110 +1,90 @@
-'use client';
+﻿'use client';
 
+import { useQuery } from '@tanstack/react-query';
+import { MessageCircle } from 'lucide-react';
+import Link from 'next/link';
+import { Suspense, use } from 'react';
+import { AuthError } from '@/app/lib/auth-api';
+import { avatarUrl } from '@/app/lib/avatar-url';
+import {
+  conversationApi,
+  conversationKeys,
+  conversationTitle,
+  messagePreview,
+} from '@/app/lib/conversation-api';
+import { ProtectedPage, useActiveProfile } from '@/components/auth-gate';
+import { Avatar } from '@/components/avatar';
+import { BackLink } from '@/components/back-link';
+import { ConversationShell } from '@/components/conversation-shell';
+import { EmptyState } from '@/components/empty-state';
+import { ErrorAlert } from '@/components/error-alert';
 import { AppPageSkeleton } from '@/components/page-skeleton';
 import { ScreenScroll } from '@/components/screen-scroll';
-import { Badge } from '@/components/ui/badge';
-import { Textarea } from '@/components/ui/textarea';
 import { Button } from '@/components/ui/button';
-import { CheckCheck, SendHorizontal } from 'lucide-react';
-import Link from 'next/link';
-import { Suspense, use, useEffect, useRef, useState } from 'react';
-import { demoPeople, timeLabel } from '@/app/lib/demo-data';
-import { useDemo } from '@/components/demo-provider';
-import { Avatar } from '@/components/avatar';
-import { ProtectedPage } from '@/components/auth-gate';
-import { BackLink } from '@/components/back-link';
 
 function Conversation({ id }: { id: string }) {
-  const { messages, send } = useDemo();
-  const [draft, setDraft] = useState('');
-  const end = useRef<HTMLDivElement>(null);
-  const person = demoPeople.find((candidate) => candidate.id === id);
-  const thread = messages[id] ?? [];
+  const { profile } = useActiveProfile();
+  const detail = useQuery({
+    queryKey: conversationKeys.detail(profile.id, id),
+    queryFn: ({ signal }) => conversationApi.detail(id, signal),
+    refetchOnMount: 'always',
+    gcTime: 0,
+  });
 
-  useEffect(() => {
-    end.current?.scrollIntoView({ block: 'end' });
-  }, [thread.length]);
-
-  function sendDraft() {
-    if (!draft.trim()) return;
-    send(id, draft.trim());
-    setDraft('');
+  if (detail.isError) {
+    const unavailable =
+      detail.error instanceof AuthError && [400, 403, 404].includes(detail.error.status);
+    return (
+      <ConversationShell selectedId={id} hideSelected>
+        <header className="conversation-header"><BackLink /></header>
+        <ScreenScroll>
+          <div className="grid gap-3 p-4">
+            <ErrorAlert message={unavailable ? 'This conversation is unavailable.' : detail.error.message} />
+            {unavailable ? (
+              <Button asChild variant="outline"><Link href="/chats">Back to chats</Link></Button>
+            ) : (
+              <Button variant="outline" onClick={() => void detail.refetch()}>Try again</Button>
+            )}
+          </div>
+        </ScreenScroll>
+      </ConversationShell>
+    );
   }
 
-  if (!person)
+  if (!detail.isSuccess || !detail.isFetchedAfterMount) {
     return (
-      <main className="missing-chat">
-        <p>Conversation not found.</p>
-        <Link href="/chats">Back to chats</Link>
-      </main>
+      <ConversationShell selectedId={id} hideSelected>
+        <AppPageSkeleton screen="conversation" />
+      </ConversationShell>
     );
+  }
+
+  const conversation = detail.data;
+  const { name, photo } = conversationTitle(conversation, profile.id);
+  const latest = conversation.lastMessage;
 
   return (
-    <>
+    <ConversationShell selectedId={id}>
       <header className="conversation-header">
         <BackLink />
-        <Avatar name={person.name} size={40} />
-        <div>
-          <strong>{person.name}</strong>
-          <p>{person.online ? 'online' : 'offline'}</p>
-        </div>
+        <Avatar name={name} photo={avatarUrl(photo)} size={40} />
+        <h1 className="min-w-0 truncate font-semibold">{name}</h1>
       </header>
       <ScreenScroll className="wallpaper" aria-label="Conversation">
-        {thread.length ? (
-          <div className="day-label">
-            <Badge variant="secondary">Today</Badge>
-          </div>
+        {latest ? (
+          <section className="grid gap-2 p-4" aria-label="Latest message">
+            <p className="text-xs text-muted-foreground">Latest message</p>
+            <p className="max-w-full justify-self-start whitespace-pre-wrap rounded-2xl bg-background px-4 py-2 [overflow-wrap:anywhere]">
+              {messagePreview(latest)}
+            </p>
+          </section>
         ) : (
-          <p className="conversation-hint">
-            Say hi to {person.name.split(' ')[0]} 👋 Messages appear here.
-          </p>
+          <EmptyState icon={<MessageCircle size={36} />} title="No messages yet">
+            Messages in this conversation will appear here.
+          </EmptyState>
         )}
-        {thread.map((message) => (
-          <div className="message-row" key={message.id}>
-            <div className="bubble">
-              {message.text}
-              <time dateTime={message.sentAt}>
-                {timeLabel(message.sentAt)} <CheckCheck size={14} />
-              </time>
-            </div>
-          </div>
-        ))}
-        <div ref={end} />
       </ScreenScroll>
-      <form
-        className="composer"
-        onSubmit={(event) => {
-          event.preventDefault();
-          sendDraft();
-        }}
-      >
-        <Textarea
-          aria-label="Message"
-          rows={1}
-          placeholder="Message"
-          value={draft}
-          onChange={(event) => setDraft(event.target.value)}
-          onKeyDown={(event) => {
-            if (
-              event.key === 'Enter' &&
-              !event.shiftKey &&
-              !event.nativeEvent.isComposing
-            ) {
-              event.preventDefault();
-              sendDraft();
-            }
-          }}
-        />
-        <Button
-          type="submit"
-          className="primary"
-          aria-label="Send"
-          disabled={!draft.trim()}
-        >
-          <SendHorizontal size={20} />
-        </Button>
-      </form>
-    </>
+    </ConversationShell>
   );
 }
 
@@ -113,9 +93,7 @@ function ChatRoute({ params }: { params: Promise<{ id: string }> }) {
   return <Conversation key={id} id={id} />;
 }
 
-export default function ConversationPage(props: {
-  params: Promise<{ id: string }>;
-}) {
+export default function ConversationPage(props: { params: Promise<{ id: string }> }) {
   return (
     <ProtectedPage fallback={<AppPageSkeleton screen="conversation" />}>
       <Suspense fallback={<AppPageSkeleton screen="conversation" />}>
