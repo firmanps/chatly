@@ -1,6 +1,7 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   createContext,
   useContext,
@@ -9,7 +10,8 @@ import {
   type ReactNode,
 } from 'react';
 import { DemoProvider } from './demo-provider';
-import { AuthError, readSession, type AuthProfile } from '@/app/lib/auth-api';
+import { AuthError, readSession, sessionEndedEvent, type AuthProfile } from '@/app/lib/auth-api';
+import { saveAuthFlow } from '@/app/lib/auth-flow';
 
 const AuthContext = createContext<{
   profile: AuthProfile | null;
@@ -19,13 +21,26 @@ const AuthContext = createContext<{
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const [profile, setProfile] = useState<AuthProfile | null>(null);
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let active = true;
+    function endSession() {
+      active = false;
+      queryClient.clear();
+      setProfile(null);
+      setError('');
+      saveAuthFlow(null);
+      router.replace('/login');
+    }
+    function onStorage(event: StorageEvent) {
+      if (event.key === sessionEndedEvent && event.newValue) endSession();
+    }
     function check() {
+      if (!active) return;
       void readSession().then(
         (result) => {
           if (!active) return;
@@ -33,8 +48,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             setProfile(result);
             setError('');
           } else {
-            setProfile(null);
-            router.replace('/login');
+            endSession();
           }
         },
         (failure) => {
@@ -52,11 +66,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     check();
     document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener(sessionEndedEvent, endSession);
+    window.addEventListener('storage', onStorage);
     return () => {
       active = false;
       document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener(sessionEndedEvent, endSession);
+      window.removeEventListener('storage', onStorage);
     };
-  }, [attempt, router]);
+  }, [attempt, queryClient, router]);
 
   function retry() {
     setError('');

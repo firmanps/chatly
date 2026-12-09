@@ -26,7 +26,9 @@ export class GoogleOidcService {
       config.get('NODE_ENV') !== 'production';
     if (
       (url.protocol !== 'https:' && !localHttp) ||
-      url.pathname !== '/auth/google/callback' ||
+      !['/auth/google/callback', '/api/auth/google/callback'].includes(
+        url.pathname,
+      ) ||
       url.username ||
       url.password ||
       url.search ||

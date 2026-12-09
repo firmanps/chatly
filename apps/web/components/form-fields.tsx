@@ -1,14 +1,36 @@
-import type { InputHTMLAttributes } from 'react';
+'use client';
+
+import { Eye, EyeOff } from 'lucide-react';
+import { useId, useState, type InputHTMLAttributes } from 'react';
+import { Input } from '@/components/ui/input';
 
 export function Field({
   label,
+  id,
+  type,
   ...props
 }: InputHTMLAttributes<HTMLInputElement> & { label: string }) {
+  const generatedId = useId();
+  const fieldId = id ?? generatedId;
+  const [visible, setVisible] = useState(false);
+  const isPassword = type === 'password';
+  const Icon = visible ? EyeOff : Eye;
   return (
-    <label className="field">
-      <span>{label}</span>
-      <input className="field-input" {...props} />
-    </label>
+    <div className="field">
+      <label className="field-label" htmlFor={fieldId}>{label}</label>
+      <div className={isPassword ? 'password-field' : undefined}>
+        <Input {...props} id={fieldId} type={isPassword && visible ? 'text' : type} />
+        {isPassword && (
+          <button type="button" className="password-toggle"
+            aria-label={`${visible ? 'Hide' : 'Show'} ${label.toLowerCase()}`}
+            aria-controls={fieldId} disabled={props.disabled}
+            onClick={() => setVisible((value) => !value)}
+          >
+            <Icon size={20} aria-hidden="true" />
+          </button>
+        )}
+      </div>
+    </div>
   );
 }
 
