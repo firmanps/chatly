@@ -2881,7 +2881,7 @@ void describe('Registration and local login (e2e)', () => {
     const sub = randomUUID();
     googleProvider(authorization, email, sub);
     const first = await googleCallback(authorization, cookie).expect(302);
-    assert.equal(first.headers.location, frontendOrigin);
+    assert.equal(first.headers.location, `${frontendOrigin}/chats`);
     assert.equal(first.headers['referrer-policy'], 'no-referrer');
     const signedIn = await me(readCookie(first, 'accessToken').value).expect(
       200,

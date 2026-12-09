@@ -119,7 +119,18 @@ async function loadSession() {
     return readProfile();
   }
 
-  return navigator.locks ? navigator.locks.request('chatly:auth-refresh', refresh) : refresh();
+  if (!navigator.locks) return refresh();
+
+  // Bound the wait for another tab without refreshing concurrently.
+  const signal = AbortSignal.timeout(25_000);
+  try {
+    return await navigator.locks.request('chatly:auth-refresh', { signal }, refresh);
+  } catch (error) {
+    if (error !== signal.reason) throw error;
+    const current = await readProfile();
+    if (current) return current;
+    throw new AuthError(0, 'Could not restore your session. Please try again.');
+  }
 }
 
 export function readSession(): Promise<AuthProfile | null> {

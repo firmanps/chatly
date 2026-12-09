@@ -1,12 +1,12 @@
 'use client';
 
-import { Alert } from '@/components/ui/alert';
 import { ErrorAlert } from '@/components/error-alert';
 import { Separator } from '@/components/ui/separator';
 import { Button } from '@/components/ui/button';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Suspense, type FormEvent } from 'react';
+import { Suspense, useEffect, type FormEvent } from 'react';
+import { toast } from 'sonner';
 import { authApi } from '@/app/lib/auth-api';
 import { saveAuthFlow, useAuthFlow } from '@/app/lib/auth-flow';
 import { useAuthAction } from '@/app/lib/use-auth-action';
@@ -86,12 +86,18 @@ export default function LoginPage() {
   const router = useRouter();
   const flow = useAuthFlow();
   const { error, pending, run } = useAuthAction();
-  const notice =
-    flow?.type === 'notice'
-      ? flow.reason === 'verified'
+  const noticeReason = flow?.type === 'notice' ? flow.reason : null;
+
+  useEffect(() => {
+    if (!noticeReason) return;
+    toast.success(
+      noticeReason === 'verified'
         ? 'Email verified. You can log in now.'
-        : 'Password updated. Log in with your new password.'
-      : null;
+        : 'Password updated. Log in with your new password.',
+      { id: noticeReason },
+    );
+    saveAuthFlow(null);
+  }, [noticeReason]);
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -112,11 +118,6 @@ export default function LoginPage() {
       subtitle="Log in to continue your conversations."
       hideBack
     >
-      {notice && (
-        <Alert className="code-hint" role="status">
-          {notice}
-        </Alert>
-      )}
       <form method="post" className="stack" onSubmit={submit} aria-busy={pending}>
         <EmailField />
         <Field

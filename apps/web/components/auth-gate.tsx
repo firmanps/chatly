@@ -1,7 +1,6 @@
 'use client';
 
 import { Button } from '@/components/ui/button';
-import { Alert } from '@/components/ui/alert';
 import { ErrorAlert } from '@/components/error-alert';
 import { useRouter } from 'next/navigation';
 import { useQueryClient } from '@tanstack/react-query';
@@ -76,13 +75,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     function onVisibilityChange() {
       if (document.visibilityState === 'visible') check();
     }
+    function onPageShow(event: PageTransitionEvent) {
+      if (event.persisted) check();
+    }
     check();
     document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pageshow', onPageShow);
     window.addEventListener(sessionEndedEvent, endSession);
     window.addEventListener('storage', onStorage);
     return () => {
       active = false;
       document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pageshow', onPageShow);
       window.removeEventListener(sessionEndedEvent, endSession);
       window.removeEventListener('storage', onStorage);
     };
@@ -120,6 +124,7 @@ export function ProtectedPage({ children }: { children: ReactNode }) {
   const session = useContext(AuthContext);
   if (!session) throw new Error('AuthProvider is required.');
 
+  if (session.profile) return children;
   if (session.error)
     return (
       <main className="empty-state">
@@ -129,11 +134,5 @@ export function ProtectedPage({ children }: { children: ReactNode }) {
         </Button>
       </main>
     );
-  if (!session.profile)
-    return (
-      <main className="empty-state">
-        <Alert role="status" className="w-auto">Checking your session…</Alert>
-      </main>
-    );
-  return children;
+  return null;
 }

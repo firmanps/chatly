@@ -69,7 +69,14 @@ test('relays the configured Google authorization redirect and callback through t
     nextUrl, cookies: { get: (name) => name === 'googleFlow' ? { value: 'fixture' } : undefined },
   }), 'google/callback');
   assert.equal(result.status, 302);
-  assert.equal(result.headers.get('Location'), '/');
+  assert.equal(result.headers.get('Location'), '/chats');
+  t.mock.method(globalThis, 'fetch', async () =>
+    new Response(null, { status: 302, headers: { Location: `${origin}/chats` } }),
+  );
+  const direct = await relayAuth(Object.assign(new Request(nextUrl), {
+    nextUrl, cookies: { get: () => undefined },
+  }), 'google/callback');
+  assert.equal(direct.headers.get('Location'), '/chats');
 });
 
 test('returns Google callback failures to login using only a fixed reason', async (t) => {
@@ -77,6 +84,7 @@ test('returns Google callback failures to login using only a fixed reason', asyn
     [401, 'state=fixture&code=fixture', 'expired'],
     [401, 'state=fixture&error=access_denied', 'cancelled'],
     [409, 'state=fixture&code=fixture', 'account-exists'],
+    [403, 'state=fixture&code=fixture', 'email-unverified'],
     [503, 'state=fixture&code=fixture', 'unavailable'],
   ]) {
     const upstream = t.mock.method(globalThis, 'fetch', async () =>
@@ -90,6 +98,12 @@ test('returns Google callback failures to login using only a fixed reason', asyn
     assert.equal(response.headers.get('Location'), `/login?googleError=${reason}`);
     assert.equal(response.headers.get('Cache-Control'), 'private, no-store');
     assert.equal(await response.text(), '');
+    const linking = await relayAuth(Object.assign(new Request(nextUrl), {
+      nextUrl, cookies: { get: (name) => name === 'chatlyGoogleLink' ? { value: '1' } : undefined },
+    }), 'google/callback');
+    assert.equal(linking.status, 303);
+    assert.equal(linking.headers.get('Location'), `/profile?googleLinkError=${reason}`);
+    assert.match(linking.headers.getSetCookie()[0], /chatlyGoogleLink=;.*Max-Age=0/);
     upstream.mock.restore();
   }
 });
@@ -134,6 +148,7 @@ test('profile Google linking forwards password confirmation and accepts a callba
   }), { cookies: { get: (name) => name === 'accessToken' ? { value: 'fixture' } : undefined } });
   const linked = await relayAuth(link, 'google/link');
   assert.equal(linked.status, 200);
+  assert.match(linked.headers.getSetCookie()[0], /^chatlyGoogleLink=1;/);
   assert.equal((await linked.json()).data.authorizationUrl, authorization.href);
   const nextUrl = new URL(`${origin}/api/auth/google/callback?state=fixture&code=fixture`);
   const callback = Object.assign(new Request(nextUrl), { nextUrl, cookies: link.cookies });

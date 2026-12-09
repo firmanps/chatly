@@ -107,9 +107,6 @@ function ProfileContent() {
 
   return (
     <>
-      <header className="profile-header">
-        <h1>Profile</h1>
-      </header>
       <ScreenScroll className="profile-content">
         <div className="profile-photo">
           <Button
@@ -229,8 +226,13 @@ function ProfileContent() {
 
 export default function ProfilePage() {
   return (
-    <ProtectedPage>
-      <ProfileContent />
-    </ProtectedPage>
+    <>
+      <header className="profile-header">
+        <h1>Profile</h1>
+      </header>
+      <ProtectedPage>
+        <ProfileContent />
+      </ProtectedPage>
+    </>
   );
 }
