@@ -1,15 +1,16 @@
 import { Toaster } from "@/components/ui/sonner";
-import { cn } from "@/lib/utils";
-import "@fontsource-variable/inter";
-import "@fontsource-variable/manrope";
 import type { Metadata, Viewport } from "next";
-import { Geist } from "next/font/google";
+import { Fredoka } from "next/font/google";
 import type { ReactNode } from "react";
 import "./globals.css";
 import { QueryProvider } from "./query-provider";
 import { themeClassName } from "./theme";
 
-const geist = Geist({ subsets: ["latin"], variable: "--font-sans" });
+const fredoka = Fredoka({
+  subsets: ["latin"],
+  variable: "--font-fredoka",
+  display: "swap",
+});
 
 export const metadata: Metadata = {
   title: "Chatly",
@@ -20,10 +21,10 @@ export const viewport: Viewport = { themeColor: "#25D366", viewportFit: "cover" 
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="en" className={cn("font-sans", geist.variable)}>
+    <html lang="en" className={fredoka.variable}>
       <body className={themeClassName}>
         <QueryProvider>
-          <div className="screen relative flex w-full flex-col overflow-hidden">
+          <div className="screen relative flex w-full flex-col overflow-hidden lg:has-[[data-chat-shell]]:max-w-6xl!">
             {children}
           </div>
         </QueryProvider>

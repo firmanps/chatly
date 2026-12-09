@@ -136,12 +136,45 @@ export async function relayProfile(request: NextRequest, avatar = false) {
   return relay(request, avatar ? '/users/me/avatar' : '/users/me', [access], undefined, avatar);
 }
 
+const conversationIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+export async function relayConversations(
+  request: NextRequest,
+  resource: 'search' | 'list' | 'direct' | 'detail',
+  id?: string,
+) {
+  if (request.method !== (resource === 'direct' ? 'POST' : 'GET')) {
+    return failure(405, 'Method not allowed');
+  }
+  if (resource === 'detail' && (!id || !conversationIdPattern.test(id))) {
+    return failure(400, 'Invalid conversation ID');
+  }
+
+  const paths = {
+    search: '/users/search',
+    list: '/conversations',
+    direct: '/conversations/direct',
+    detail: `/conversations/${id}`,
+  };
+  const keys = resource === 'search'
+    ? ['q', 'limit', 'cursor']
+    : resource === 'list' ? ['limit', 'cursor'] : [];
+  const query = new URLSearchParams();
+  for (const key of keys) {
+    const values = request.nextUrl.searchParams.getAll(key);
+    if (values.length > 1) return failure(400, 'Invalid query parameters');
+    if (values.length === 1) query.set(key, values[0]);
+  }
+  return relay(request, paths[resource], [access], undefined, false, query);
+}
+
 async function relay(
   request: NextRequest,
   path: string,
   cookieNames: readonly string[],
   action?: string,
   avatar = false,
+  query?: URLSearchParams,
 ) {
   const isGoogleFlow = action === 'google' || action === 'google/callback';
   const secure = new URL(request.url).protocol === 'https:';
@@ -173,6 +206,7 @@ async function relay(
     const origin = configuredUrl(process.env.APP_ORIGIN).origin;
     const upstream = configuredUrl(process.env.BACKEND_API_URL);
     upstream.pathname = `${upstream.pathname.replace(/\/+$/, '')}${path}`;
+    if (query) upstream.search = query.toString();
     const headers = new Headers({ Accept: 'application/json' });
     const cookies = cookieNames.flatMap((name) => {
       const value = request.cookies.get(name)?.value;

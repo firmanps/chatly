@@ -17,7 +17,10 @@ export function BottomNav() {
     <nav className="bottom-nav" aria-label="Main navigation">
       {tabs.map(({ href, label, icon: Icon }) => (
         <Button key={href} asChild variant="ghost" size={null}>
-          <Link href={href} aria-current={path === href ? 'page' : undefined}>
+          <Link
+            href={href}
+            aria-current={path === href ? 'page' : href === '/chats' && path.startsWith('/chat/') ? 'location' : undefined}
+          >
             <span>
               <Icon size={20} aria-hidden="true" />
             </span>

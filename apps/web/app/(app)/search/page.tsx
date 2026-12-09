@@ -5,22 +5,45 @@ import { Item } from '@/components/ui/item';
 import { ScreenScroll } from '@/components/screen-scroll';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
+import { Skeleton } from '@/components/ui/skeleton';
+import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Search, UserRoundSearch, X } from 'lucide-react';
-import Link from 'next/link';
-import { useState } from 'react';
-import { demoPeople } from '@/app/lib/demo-data';
+import { useRouter } from 'next/navigation';
+import { useEffect, useState } from 'react';
+import { conversationApi, conversationKeys } from '@/app/lib/conversation-api';
+import { avatarUrl } from '@/app/lib/avatar-url';
 import { Avatar } from '@/components/avatar';
-import { ProtectedPage } from '@/components/auth-gate';
+import { ProtectedPage, useActiveProfile } from '@/components/auth-gate';
 import { BackLink } from '@/components/back-link';
 import { BottomNav } from '@/components/bottom-nav';
 import { EmptyState } from '@/components/empty-state';
+import { ErrorAlert } from '@/components/error-alert';
 
 function SearchContent() {
+  const { profile } = useActiveProfile();
+  const router = useRouter();
+  const queryClient = useQueryClient();
   const [query, setQuery] = useState('');
-  const term = query.trim().toLowerCase();
-  const matches = demoPeople.filter((person) =>
-    `${person.name} ${person.email}`.toLowerCase().includes(term),
-  );
+  const [settledTerm, setSettledTerm] = useState('');
+  const term = query.trim();
+  const ready = term.length >= 2 && term === settledTerm;
+
+  useEffect(() => {
+    const timeout = setTimeout(() => setSettledTerm(term), 300);
+    return () => clearTimeout(timeout);
+  }, [term]);
+
+  const results = useInfiniteQuery({
+    queryKey: conversationKeys.search(profile.id, term),
+    enabled: ready,
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam, signal }) => conversationApi.search(term, pageParam, signal),
+    getNextPageParam: ({ nextCursor }) => nextCursor ?? undefined,
+  });
+  const direct = useMutation({ mutationFn: conversationApi.openDirect });
+  const matches = [...new Map(
+    results.data?.pages.flatMap(({ items }) => items.map((person) => [person.id, person] as const)),
+  ).values()];
 
   return (
     <>
@@ -31,8 +54,9 @@ function SearchContent() {
           <Input
             autoFocus
             type="text"
-            aria-label="Search by name or email"
-            placeholder="Search by name or email"
+            aria-label="Search by name"
+            placeholder="Search by name"
+            maxLength={50}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
           />
@@ -49,29 +73,59 @@ function SearchContent() {
         </div>
       </header>
       <ScreenScroll>
-        {!term ? (
+        {direct.error && <div className="p-4"><ErrorAlert message={direct.error.message} /></div>}
+        {term.length < 2 ? (
           <EmptyState icon={<UserRoundSearch size={36} />} title="Find people">
-            Search by name or email to start a private conversation.
+            Enter at least two characters of a name to start a private conversation.
           </EmptyState>
+        ) : !ready || results.isPending ? (
+          <div role="status" className="grid gap-3 p-4">
+            <span className="sr-only">Searching people</span>
+            <Skeleton className="h-12 rounded-xl" />
+            <Skeleton className="h-12 rounded-xl" />
+          </div>
+        ) : results.isError && !results.data ? (
+          <div className="grid gap-3 p-4">
+            <ErrorAlert message={results.error.message} />
+            <Button variant="outline" onClick={() => void results.refetch()}>Try again</Button>
+          </div>
         ) : matches.length ? (
-          <ul>
-            {matches.map((person) => (
-              <li key={person.id}>
-                <Item asChild className="person-row flex-nowrap">
-                  <Link href={`/chat/${person.id}`}>
-                    <Avatar name={person.name} online={person.online} />
-                    <div className="person-details">
-                      <strong>{person.name}</strong>
-                      <p>{person.email}</p>
-                    </div>
-                  </Link>
-                </Item>
-              </li>
-            ))}
-          </ul>
+          <>
+            <ul>
+              {matches.map((person) => (
+                <li key={person.id}>
+                  <Item asChild className="person-row flex-nowrap">
+                    <Button
+                      variant="ghost"
+                      size={null}
+                      className="w-full justify-start text-left"
+                      disabled={direct.isPending}
+                      onClick={() => direct.mutate(person.id, {
+                        onSuccess: ({ id }) => {
+                          void queryClient.invalidateQueries({ queryKey: conversationKeys.list(profile.id) });
+                          router.push(`/chat/${encodeURIComponent(id)}`);
+                        },
+                      })}
+                    >
+                      <Avatar name={person.name} photo={avatarUrl(person.avatar)} />
+                      <strong className="min-w-0 truncate">{person.name}</strong>
+                    </Button>
+                  </Item>
+                </li>
+              ))}
+            </ul>
+            <div className="grid gap-3 p-4">
+              {results.isFetchNextPageError && <ErrorAlert message={results.error.message} />}
+              {results.hasNextPage && (
+                <Button variant="outline" disabled={results.isFetching} onClick={() => void results.fetchNextPage()}>
+                  {results.isFetchingNextPage ? 'Loading…' : 'Load more'}
+                </Button>
+              )}
+            </div>
+          </>
         ) : (
           <EmptyState icon={<Search size={36} />} title="No results">
-            No one matches “{query}”. Try another name or email.
+            No one matches “{term}”. Try another name.
           </EmptyState>
         )}
       </ScreenScroll>

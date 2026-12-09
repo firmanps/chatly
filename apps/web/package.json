@@ -10,7 +10,9 @@
     "typecheck": "tsc --noEmit",
     "test:phase0": "node --env-file-if-exists=.env --env-file-if-exists=.env.local test/phase0.smoke.mjs",
     "test:phase0:contract": "node --conditions=react-server --test test/phase0.contract.mjs",
-    "test:phase1:auth": "node --env-file-if-exists=.env --env-file-if-exists=.env.local test/phase0.smoke.mjs --auth-only"
+    "test:phase1:auth": "node --env-file-if-exists=.env --env-file-if-exists=.env.local test/phase0.smoke.mjs --auth-only",
+    "test:phase2:contract": "node --conditions=react-server --test test/phase2.contract.mjs",
+    "test:phase2:browser": "node test/phase2.smoke.mjs"
   },
   "dependencies": {
     "@fontsource-variable/inter": "5.3.1",
