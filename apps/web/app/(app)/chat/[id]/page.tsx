@@ -1,26 +1,29 @@
 ﻿'use client';
 
 import { useQuery } from '@tanstack/react-query';
-import { MessageCircle } from 'lucide-react';
 import Link from 'next/link';
 import { Suspense, use } from 'react';
-import { AuthError } from '@/app/lib/auth-api';
-import { avatarUrl } from '@/app/lib/avatar-url';
+import { AuthError } from '@/lib/auth-api';
+import { avatarUrl } from '@/lib/avatar-url';
 import {
   conversationApi,
   conversationKeys,
+  conversationHistoryStart,
   conversationTitle,
-  messagePreview,
-} from '@/app/lib/conversation-api';
+  type Conversation as ConversationDetails,
+} from '@/lib/conversation-api';
+import { useMessageThread } from '@/lib/use-message-thread';
 import { ProtectedPage, useActiveProfile } from '@/components/auth-gate';
 import { Avatar } from '@/components/avatar';
 import { BackLink } from '@/components/back-link';
 import { ConversationShell } from '@/components/conversation-shell';
-import { EmptyState } from '@/components/empty-state';
+import { MessageThread } from '@/components/message-thread';
 import { ErrorAlert } from '@/components/error-alert';
 import { AppPageSkeleton } from '@/components/page-skeleton';
 import { ScreenScroll } from '@/components/screen-scroll';
 import { Button } from '@/components/ui/button';
+
+const formatLastSeen = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
 function Conversation({ id }: { id: string }) {
   const { profile } = useActiveProfile();
@@ -59,31 +62,50 @@ function Conversation({ id }: { id: string }) {
     );
   }
 
-  const conversation = detail.data;
-  const { name, photo } = conversationTitle(conversation, profile.id);
-  const latest = conversation.lastMessage;
+  return <ActiveConversation
+    key={`${id}:${conversationHistoryStart(detail.data)}`}
+    conversation={detail.data}
+    accountId={profile.id}
+  />;
+}
+
+function ActiveConversation({ conversation, accountId }: { conversation: ConversationDetails; accountId: string }) {
+  const id = conversation.id;
+  const membershipStart = conversationHistoryStart(conversation);
+  const peerId = conversation.type === 'DIRECT'
+    ? conversation.participants.find(({ id }) => id !== accountId)?.id
+    : undefined;
+  const thread = useMessageThread(accountId, id, membershipStart, conversation.readPointers ?? [], peerId);
+  if (thread.denied) {
+    return (
+      <ConversationShell selectedId={id} hideSelected>
+        <header className="conversation-header"><BackLink /></header>
+        <ScreenScroll>
+          <div className="grid gap-3 p-4">
+            <ErrorAlert message="This conversation is unavailable." />
+            <Button asChild variant="outline"><Link href="/chats">Back to chats</Link></Button>
+          </div>
+        </ScreenScroll>
+      </ConversationShell>
+    );
+  }
+  const { name, photo } = conversationTitle(conversation, accountId);
+  const presence = thread.presence;
+  const activity = thread.isTyping ? (peerId ? 'Typing…' : 'Someone is typing…') :
+    presence?.status === 'online' ? 'Online' :
+      presence?.lastSeenAt ? `Last seen ${formatLastSeen.format(new Date(presence.lastSeenAt))}` : '';
 
   return (
     <ConversationShell selectedId={id}>
       <header className="conversation-header">
         <BackLink />
         <Avatar name={name} photo={avatarUrl(photo)} size={40} />
-        <h1 className="min-w-0 truncate font-semibold">{name}</h1>
+        <div className="min-w-0">
+          <h1 className="truncate font-semibold">{name}</h1>
+          <p role="status" className="truncate empty:hidden" data-chat-activity>{activity}</p>
+        </div>
       </header>
-      <ScreenScroll className="wallpaper" aria-label="Conversation">
-        {latest ? (
-          <section className="grid gap-2 p-4" aria-label="Latest message">
-            <p className="text-xs text-muted-foreground">Latest message</p>
-            <p className="max-w-full justify-self-start whitespace-pre-wrap rounded-2xl bg-background px-4 py-2 [overflow-wrap:anywhere]">
-              {messagePreview(latest)}
-            </p>
-          </section>
-        ) : (
-          <EmptyState icon={<MessageCircle size={36} />} title="No messages yet">
-            Messages in this conversation will appear here.
-          </EmptyState>
-        )}
-      </ScreenScroll>
+      <MessageThread thread={thread} accountId={accountId} />
     </ConversationShell>
   );
 }

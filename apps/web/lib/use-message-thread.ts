@@ -1,0 +1,354 @@
+'use client';
+
+import { infiniteQueryOptions, useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useChatSocket } from '@/components/chat-socket';
+import { AuthError } from './auth-api';
+import { compareSequence, mergeMessages, mergeReadPointer, type ChatMessage, type ReadPointer, type ReadReceipt, type TextPayload } from './chat-messages';
+import { conversationApi, conversationHistoryStart, conversationKeys, type HiddenMessageEvent } from './conversation-api';
+import { useChatActivity } from './use-chat-activity';
+
+type Outgoing = TextPayload & {
+  createdAt: string;
+  error?: string;
+  retryable?: boolean;
+};
+
+export function isConversationUnavailable(error: unknown) {
+  return error instanceof AuthError && [403, 404].includes(error.status);
+}
+
+function historyOptions(accountId: string, id: string, membershipStart: string) {
+  return infiniteQueryOptions({
+    queryKey: [...conversationKeys.messages(accountId, id), membershipStart] as const,
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam, signal }) => conversationApi.history(id, pageParam, signal),
+    getNextPageParam: ({ nextCursor }) => nextCursor ?? undefined,
+    gcTime: 0,
+    refetchOnReconnect: false,
+    refetchOnWindowFocus: false,
+  });
+}
+
+export function useMessageThread(accountId: string, id: string, membershipStart: string, serverPointers: readonly ReadPointer[], peerId?: string) {
+  const { socket, connection, queueRoom } = useChatSocket();
+  const queryClient = useQueryClient();
+  const [live, setLive] = useState<ChatMessage[]>([]);
+  const [hiddenIds, setHiddenIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [outgoing, setOutgoing] = useState<Outgoing[]>([]);
+  const [denied, setDenied] = useState(false);
+  const [syncError, setSyncError] = useState('');
+  const [syncAttempt, setSyncAttempt] = useState(0);
+  const [joinedId, setJoinedId] = useState<string>();
+  const [liveReadPointers, setLiveReadPointers] = useState<Record<string, string>>({});
+  const readPointers = serverPointers.reduce(mergeReadPointer, liveReadPointers);
+  const readSequence = readPointers[accountId] ?? membershipStart;
+  const confirmedSequence = useRef<string | null>(null);
+  const earliestLive = useRef<string | undefined>(undefined);
+  const confirmedRead = useRef(readSequence);
+  const pendingReads = useRef(new Set<string>());
+  const lifetime = useRef<AbortController | null>(null);
+  const inFlight = useRef(new Set<string>());
+  const history = useInfiniteQuery({ ...historyOptions(accountId, id, membershipStart), enabled: !denied });
+  const unavailable = denied || isConversationUnavailable(history.error);
+  const connectedRoom = !unavailable && connection === 'online' && socket.id === joinedId ? joinedId : undefined;
+  const activity = useChatActivity(id, connectedRoom, peerId);
+
+  useEffect(() => {
+    earliestLive.current = live[0]?.sequence;
+  }, [live]);
+
+  const rememberHidden = useCallback((ids: string[]) => {
+    if (!ids.length) return;
+    setHiddenIds((previous) => ids.every((id) => previous.has(id)) ? previous : new Set([...previous, ...ids]));
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    lifetime.current = controller;
+    function onRevoked({ conversationId }: { conversationId: string }) {
+      if (conversationId !== id) return;
+      controller.abort();
+      setDenied(true);
+      setLive([]);
+      setOutgoing([]);
+    }
+    function onRead(event: ReadReceipt) {
+      if (event.conversationId !== id || controller.signal.aborted) return;
+      setLiveReadPointers((previous) => mergeReadPointer(previous, event));
+    }
+    function onHidden(event: HiddenMessageEvent) {
+      if (event.conversationId === id && event.userId === accountId && !controller.signal.aborted) {
+        rememberHidden([event.messageId]);
+      }
+    }
+    socket.on('group:membership-revoked', onRevoked);
+    socket.on('message:read', onRead);
+    socket.on('message:hidden', onHidden);
+    return () => {
+      controller.abort();
+      socket.off('group:membership-revoked', onRevoked);
+      socket.off('message:read', onRead);
+      socket.off('message:hidden', onHidden);
+    };
+  }, [accountId, id, rememberHidden, socket]);
+
+  useEffect(() => {
+    if (connection !== 'online' || !socket.id || denied) return;
+    const socketId = socket.id;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const buffered: ChatMessage[] = [];
+    let synced = false;
+
+    function accept(items: ChatMessage[]) {
+      if (!items.length || signal.aborted) return;
+      setLive((previous) => mergeMessages(previous, items));
+      const acknowledged = new Set(
+        items.filter((message) => message.senderId === accountId).map((message) => message.clientMessageId),
+      );
+      if (acknowledged.size) {
+        setOutgoing((previous) => previous.filter(({ clientMessageId }) => !acknowledged.has(clientMessageId)));
+      }
+    }
+
+    function onMessage(message: ChatMessage) {
+      if (message.conversationId !== id || signal.aborted) return;
+      if (synced) accept([message]);
+      else buffered.push(message);
+    }
+
+    async function catchUp() {
+      const pages = await queryClient.ensureInfiniteQueryData(historyOptions(accountId, id, membershipStart));
+      if (signal.aborted) return;
+
+      const loaded = pages.pages.flatMap(({ items }) => items);
+      const checkpoint = confirmedSequence.current ?? pages.pages[0]?.items[0]?.sequence ?? membershipStart;
+      // Revalidate the loaded window after joining, including edits made before the room ACK.
+      const oldestLoaded = loaded.at(-1)?.sequence;
+      const oldestLive = earliestLive.current;
+      const oldest = oldestLive && (!oldestLoaded || compareSequence(oldestLive, oldestLoaded) < 0)
+        ? oldestLive : oldestLoaded;
+      let cursor = oldest && compareSequence(oldest, checkpoint) <= 0
+        ? (BigInt(oldest) - BigInt(1)).toString()
+        : checkpoint;
+      let confirmed = checkpoint;
+      do {
+        const page = await conversationApi.catchUp(id, cursor, signal);
+        if (signal.aborted) return;
+        if (page.hiddenIds) rememberHidden(page.hiddenIds);
+        accept(page.items);
+        const last = page.lastSequence ?? page.items.at(-1)?.sequence;
+        if (last && compareSequence(last, confirmed) > 0) confirmed = last;
+        if (!page.hasMore) break;
+        if (!page.nextCursor || compareSequence(page.nextCursor, cursor) <= 0) {
+          throw new Error('Could not continue syncing messages.');
+        }
+        cursor = page.nextCursor;
+      } while (!signal.aborted);
+
+      if (signal.aborted) return;
+      confirmedSequence.current = confirmed;
+      synced = true;
+      accept(buffered.splice(0));
+      setSyncError('');
+    }
+
+    socket.on('message:new', onMessage);
+    socket.on('message:updated', onMessage);
+    socket.on('message:deleted', onMessage);
+    queueRoom(async () => {
+      if (signal.aborted || socket.id !== socketId) return;
+      try {
+        if (confirmedSequence.current !== null) {
+          const detail = await queryClient.fetchQuery({
+            queryKey: conversationKeys.detail(accountId, id),
+            queryFn: ({ signal: detailSignal }) => conversationApi.detail(id, detailSignal),
+          });
+          if (signal.aborted || socket.id !== socketId || conversationHistoryStart(detail) !== membershipStart) return;
+        }
+        const ack = await socket.timeout(10_000).emitWithAck('conversation:join', { conversationId: id });
+        if (!ack.success) {
+          if (ack.code === 'CONVERSATION_NOT_FOUND') {
+            throw new AuthError(404, 'This conversation is unavailable.');
+          }
+          throw new Error(ack.message);
+        }
+        if (signal.aborted) return;
+        setJoinedId(socketId);
+        // Leave operations only wait for room ACKs, not for history pagination.
+        void catchUp().catch(handleSyncError);
+      } catch (error) {
+        handleSyncError(error);
+      }
+    });
+
+    function handleSyncError(error: unknown) {
+      if (signal.aborted) return;
+      if (isConversationUnavailable(error)) {
+        lifetime.current?.abort();
+        setDenied(true);
+        setLive([]);
+        setOutgoing([]);
+      } else {
+        setSyncError(error instanceof Error ? error.message : 'Could not sync messages. Try again.');
+      }
+    }
+
+    return () => {
+      controller.abort();
+      socket.off('message:new', onMessage);
+      socket.off('message:updated', onMessage);
+      socket.off('message:deleted', onMessage);
+      queueRoom(async () => {
+        // A timed-out join might still have been applied by the server.
+        if (socket.id === socketId && socket.connected) {
+          await socket.timeout(3000).emitWithAck('conversation:leave', { conversationId: id });
+        }
+      });
+    };
+  }, [accountId, connection, denied, id, membershipStart, queryClient, queueRoom, rememberHidden, socket, syncAttempt]);
+
+  async function send(payload: TextPayload) {
+    const signal = lifetime.current?.signal;
+    if (!signal || signal.aborted || denied || inFlight.current.has(payload.clientMessageId)) return;
+    inFlight.current.add(payload.clientMessageId);
+    setOutgoing((previous) => previous.some((item) => item.clientMessageId === payload.clientMessageId)
+      ? previous.map((item) => item.clientMessageId === payload.clientMessageId ? { ...item, error: undefined } : item)
+      : [...previous, { ...payload, createdAt: new Date().toISOString() }]);
+    const { clientMessageId, content, replyToId } = payload;
+    const text: TextPayload = { clientMessageId, content, ...(replyToId && { replyToId }) };
+    try {
+      let saved: ChatMessage;
+      const event = { conversationId: id, ...text };
+      const wireBytes = new TextEncoder().encode(JSON.stringify(['message:send', event])).length;
+      if (socket.connected && socket.id === joinedId && wireBytes <= 16 * 1024 - 64) {
+        const ack = await socket.timeout(10_000).emitWithAck('message:send', event);
+        if (!ack.success) {
+          const status = ack.code === 'CONVERSATION_NOT_FOUND' ? 404 :
+            ['MESSAGE_IDEMPOTENCY_CONFLICT', 'CONFLICT'].includes(ack.code) ? 409 :
+              ack.code === 'INVALID_PAYLOAD' ? 400 : 0;
+          throw new AuthError(status, ack.message);
+        }
+        saved = ack.data;
+      } else {
+        saved = await conversationApi.sendText(id, text, signal);
+        void queryClient.invalidateQueries({ queryKey: conversationKeys.list(accountId) });
+      }
+      if (signal.aborted) return;
+      setLive((previous) => mergeMessages(previous, [saved]));
+      setOutgoing((previous) => previous.filter((item) => item.clientMessageId !== text.clientMessageId));
+      return true;
+    } catch (error) {
+      if (signal.aborted) return;
+      if (isConversationUnavailable(error)) {
+        lifetime.current?.abort();
+        setDenied(true);
+        setLive([]);
+        setOutgoing([]);
+        return;
+      }
+      const message = error instanceof AuthError
+        ? error.message
+        : 'Delivery could not be confirmed. You can retry this message.';
+      const retryable = !(error instanceof AuthError && [400, 409].includes(error.status));
+      setOutgoing((previous) => previous.map((item) =>
+        item.clientMessageId === text.clientMessageId ? { ...item, error: message, retryable } : item,
+      ));
+    } finally {
+      inFlight.current.delete(text.clientMessageId);
+    }
+  }
+
+  function retrySync() {
+    if (connection !== 'online') return;
+    setJoinedId(undefined);
+    setSyncAttempt((attempt) => attempt + 1);
+  }
+
+  async function mutateMessage(messageId: string, change: { content: string } | { delete: true }) {
+    const signal = lifetime.current?.signal;
+    if (!signal || signal.aborted || unavailable) return;
+    const target = { conversationId: id, messageId };
+    const editing = 'content' in change;
+    const wireBytes = editing ? new TextEncoder().encode(JSON.stringify(['message:edit', { ...target, ...change }])).length : 0;
+    let saved: ChatMessage;
+
+    if (socket.connected && socket.id === connectedRoom && wireBytes <= 16 * 1024 - 64) {
+      const ack = await (editing
+        ? socket.timeout(10_000).emitWithAck('message:edit', { ...target, ...change })
+        : socket.timeout(10_000).emitWithAck('message:delete', target));
+      if (!ack.success) throw new AuthError(0, ack.message);
+      saved = ack.data;
+    } else {
+      saved = editing
+        ? await conversationApi.editMessage(id, messageId, change.content, signal)
+        : await conversationApi.deleteMessage(id, messageId, signal);
+    }
+
+    if (signal.aborted) return;
+    setLive((previous) => mergeMessages(previous, [saved]));
+    void queryClient.invalidateQueries({ queryKey: conversationKeys.list(accountId) });
+  }
+
+  async function hideMessage(messageId: string) {
+    const signal = lifetime.current?.signal;
+    if (!signal || signal.aborted || unavailable) return;
+    const hidden = await conversationApi.hideMessage(id, messageId, signal);
+    if (signal.aborted) return;
+    rememberHidden([hidden.messageId]);
+    const list = { queryKey: conversationKeys.list(accountId) };
+    await queryClient.cancelQueries(list);
+    void queryClient.invalidateQueries(list);
+  }
+
+  const markRead = useCallback(async (sequence: string) => {
+    const signal = lifetime.current?.signal;
+    if (!signal || signal.aborted || unavailable || document.visibilityState !== 'visible') return;
+    if (compareSequence(sequence, readSequence) <= 0 || compareSequence(sequence, confirmedRead.current) <= 0) return;
+    if ([...pendingReads.current].some((pending) => compareSequence(sequence, pending) <= 0)) return;
+
+    pendingReads.current.add(sequence);
+    try {
+      const receipt = await conversationApi.markRead(id, sequence, signal);
+      if (signal.aborted) return;
+      setLiveReadPointers((previous) => mergeReadPointer(previous, receipt));
+      if (compareSequence(receipt.sequence, confirmedRead.current) > 0) {
+        confirmedRead.current = receipt.sequence;
+        const list = { queryKey: conversationKeys.list(accountId) };
+        await queryClient.cancelQueries(list);
+        void queryClient.invalidateQueries(list);
+      }
+    } catch {
+      // A later visibility change, scroll, or reconnect can retry the read pointer.
+    } finally {
+      pendingReads.current.delete(sequence);
+    }
+  }, [accountId, id, queryClient, readSequence, unavailable]);
+
+  const loadedPages = history.data?.pages ?? [];
+  const oldestLoaded = history.hasNextPage ? loadedPages.at(-1)?.items.at(-1)?.sequence : undefined;
+  const merged = mergeMessages(...loadedPages.map(({ items }) => items), live);
+  const messages = merged.filter(({ id, sequence }) => !hiddenIds.has(id) &&
+    (!oldestLoaded || compareSequence(sequence, oldestLoaded) >= 0));
+  const ownIds = new Set(
+    merged.filter(({ senderId }) => senderId === accountId).map(({ clientMessageId }) => clientMessageId),
+  );
+
+  return {
+    history,
+    messages,
+    outgoing: outgoing.filter(({ clientMessageId }) => !ownIds.has(clientMessageId)),
+    connection,
+    syncError,
+    retrySync,
+    denied: unavailable,
+    markRead,
+    mutateMessage,
+    hideMessage,
+    hiddenIds,
+    peerReadSequence: peerId ? readPointers[peerId] : undefined,
+    ...activity,
+    send,
+  };
+}

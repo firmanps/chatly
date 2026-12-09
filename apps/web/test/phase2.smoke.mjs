@@ -36,6 +36,15 @@ async function session(account, viewport) {
   await context.addCookies([{ url: origin, name: 'chatlySession', value: '1' }]);
   const page = await context.newPage();
   const peer = account === bob ? alice : bob;
+  let archived = false;
+  let deleted = false;
+  let readSequence = '0';
+  const directConversation = () => ({
+    ...conversation(peer),
+    archived,
+    unreadCount: readSequence === '0' ? 2 : 0,
+    readPointers: [{ userId: account.id, sequence: readSequence }],
+  });
   await page.route('**/api/auth/me', (route) =>
     ok(route, { ...account, email: `${account.id}@example.test`, emailVerifiedAt: date }),
   );
@@ -54,6 +63,36 @@ async function session(account, viewport) {
   });
   await page.route('**/api/conversations**', (route) => {
     const { pathname, searchParams } = new URL(route.request().url());
+    if (pathname === '/api/conversations/archived/unread-count') {
+      return ok(route, { count: archived && !deleted && readSequence === '0' ? 1 : 0 });
+    }
+    if (pathname === `/api/conversations/${id}/state`) {
+      assert.equal(route.request().method(), 'PATCH');
+      assert.equal(route.request().headers()['x-csrf-protection'], '1');
+      const { action } = route.request().postDataJSON();
+      archived = action === 'archive';
+      if (action === 'delete') deleted = true;
+      return ok(route, { conversationId: id, userId: account.id });
+    }
+    if (pathname.endsWith('/messages')) {
+      return ok(route, collection(searchParams.has('afterSequence') ? [] : ['2', '1'].map((sequence) => ({
+        ...conversation(peer).lastMessage,
+        id: `message-${sequence}`,
+        conversationId: id,
+        clientMessageId: `client-${sequence}`,
+        senderId: peer.id,
+        sequence,
+        editedAt: null,
+        content: `Incoming message ${sequence}`,
+      }))));
+    }
+    if (pathname === `/api/conversations/${id}/read`) {
+      assert.equal(route.request().method(), 'POST');
+      assert.equal(route.request().headers()['x-csrf-protection'], '1');
+      assert.deepEqual(route.request().postDataJSON(), { sequence: '2' });
+      readSequence = '2';
+      return ok(route, { conversationId: id, userId: account.id, sequence: readSequence });
+    }
     if (pathname === '/api/conversations/direct') {
       const recipient = route.request().postDataJSON().recipientId;
       assert.equal(recipient, peer.id);
@@ -64,15 +103,30 @@ async function session(account, viewport) {
       return ok(route, { id, type: 'DIRECT', created }, created ? 201 : 200);
     }
     if (pathname === '/api/conversations') {
+      const term = searchParams.get('q');
+      const onlyArchived = searchParams.get('archived') === '1';
+      if (deleted || ((onlyArchived || !term) && onlyArchived !== archived)) return ok(route, collection([]));
+      if (term) {
+        const row = directConversation();
+        if (term === 'old text') {
+          assert.equal(onlyArchived, false);
+          return ok(route, collection([
+            { ...row, matchedMessage: 'An old text message' },
+            { ...conversation(dana, extraId), archived: false, matchedMessage: 'An old text message from Dana' },
+          ]));
+        }
+        return ok(route, collection(peer.name.toLowerCase().includes(term.toLowerCase()) ? [row] : []));
+      }
+      if (archived) return ok(route, collection([directConversation()]));
       const items = searchParams.has('cursor')
-        ? collection([conversation(peer), conversation(dana, extraId)])
-        : collection([conversation(peer)], 'list-page-2');
+        ? collection([directConversation(), conversation(dana, extraId)])
+        : collection([directConversation()], 'list-page-2');
       return ok(route, items);
     }
     if (account === outsider) {
       return route.fulfill({ status: 404, json: { success: false, message: 'Conversation not found' } });
     }
-    return ok(route, conversation(peer));
+    return ok(route, directConversation());
   });
   return page;
 }
@@ -81,6 +135,51 @@ try {
   const mobile = { width: 360, height: 740 };
   const desktop = { width: 1280, height: 820 };
   const first = await session(alice, mobile);
+  await first.goto(`${origin}/chats`);
+  await first.getByRole('link', { name: /Bob Smith/ }).getByLabel('2 unread messages').waitFor();
+  const chatSearch = first.getByRole('textbox', { name: 'Search names or messages' });
+  await chatSearch.waitFor({ state: 'visible' });
+  assert.equal(await chatSearch.evaluate((input) => input === document.activeElement), false);
+  const header = await first.getByRole('heading', { name: 'Chatly', exact: true }).boundingBox();
+  const field = await chatSearch.boundingBox();
+  assert.ok(field.y >= header.y + header.height);
+  const actions = first.getByRole('button', { name: 'Chat actions for Bob Smith' });
+  await actions.click();
+  assert.deepEqual((await first.getByRole('menuitem').allTextContents()).map((item) => item.trim()), ['Archive chat', 'Delete chat']);
+  await first.getByRole('menuitem', { name: 'Archive chat' }).click();
+  await actions.waitFor({ state: 'hidden' });
+  await chatSearch.fill('old text');
+  const archivedResult = first.getByRole('link', { name: /Bob Smith/ });
+  await archivedResult.getByText('Archived', { exact: true }).waitFor();
+  await archivedResult.getByText('An old text message', { exact: true }).waitFor();
+  const activeResult = first.getByRole('link', { name: /Dana Davis/ });
+  await activeResult.getByText('An old text message from Dana', { exact: true }).waitFor();
+  assert.equal(await activeResult.getByText('Archived', { exact: true }).count(), 0);
+  await actions.click();
+  await first.getByRole('menuitem', { name: 'Unarchive chat' }).waitFor();
+  await first.keyboard.press('Escape');
+  await chatSearch.press('Escape');
+  await actions.waitFor({ state: 'hidden' });
+  await first.getByRole('button', { name: /Archived chats.*1 chat with unread messages/ }).click();
+  await actions.click();
+  await first.getByRole('menuitem', { name: 'Unarchive chat' }).click();
+  await first.getByText('No archived chats', { exact: true }).waitFor();
+  await first.getByRole('button', { name: 'Back to chats' }).click();
+  await first.getByRole('button', { name: 'Archived chats', exact: true }).waitFor();
+  await actions.click();
+  await first.getByRole('menuitem', { name: 'Delete chat' }).click();
+  await first.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+  await actions.waitFor();
+  await chatSearch.fill('old text');
+  await first.getByText('An old text message', { exact: true }).waitFor();
+  assert.equal(new URL(first.url()).pathname, '/chats');
+  await chatSearch.fill('Bob');
+  await first.getByText('An old text message', { exact: true }).waitFor({ state: 'hidden' });
+  await first.getByRole('link', { name: /Bob Smith/ }).waitFor();
+  await chatSearch.press('Escape');
+  assert.equal(await chatSearch.inputValue(), '');
+  assert.equal(await chatSearch.isVisible(), true);
+  console.log('Chat search appears under the header without autofocus and searches in /chats.');
   await first.goto(`${origin}/search`);
   const search = first.getByRole('textbox', { name: 'Search by name' });
   await search.fill('B');
@@ -98,15 +197,23 @@ try {
   assert.ok(searchRequests.some(([term, cursor]) => term === 'Bob' && cursor === 'search-page-2'));
   assert.equal(await first.getByText('Old search result').count(), 0);
   assert.equal(await first.getByRole('button', { name: bob.name }).count(), 1);
-  await first.getByRole('button', { name: bob.name }).click();
+  await Promise.all([
+    first.waitForResponse((response) => response.url().endsWith(`/conversations/${id}/read`) && response.ok()),
+    first.getByRole('button', { name: bob.name }).click(),
+  ]);
   await first.waitForURL(`**/chat/${id}`);
   await first.getByRole('heading', { name: bob.name }).waitFor();
   assert.equal(await first.getByRole('link', { name: 'Search users' }).isVisible(), false);
+  await first.getByText('Incoming message 2').waitFor();
   await first.reload();
   await first.getByRole('heading', { name: bob.name }).waitFor();
   assert.ok(await first.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
   await first.getByRole('link', { name: 'Back', exact: true }).click();
   await first.waitForURL('**/chats');
+  const bobRow = first.getByRole('link', { name: /Bob Smith/ });
+  await bobRow.waitFor();
+  await bobRow.getByLabel('2 unread messages').waitFor({ state: 'hidden' });
+  console.log('Unread badge clears after the server confirms the visible messages were read.');
   await first.goBack();
   await first.getByRole('heading', { name: bob.name }).waitFor();
   await first.setViewportSize({ width: 768, height: 820 });
@@ -127,6 +234,12 @@ try {
   assert.ok(await second.locator('[data-chat-shell]').evaluate((el) => el.getBoundingClientRect().width > 800));
   assert.deepEqual(directRequests, [[alice.id, bob.id], [bob.id, alice.id]]);
   console.log('FT09: both accounts opened the same DIRECT ID; desktop list and detail are visible.');
+  await second.getByRole('button', { name: 'Chat actions for Alice Lee' }).click();
+  await second.getByRole('menuitem', { name: 'Delete chat' }).click();
+  await second.getByRole('dialog').getByRole('button', { name: 'Delete chat' }).click();
+  await second.waitForURL('**/chats');
+  await second.getByRole('link', { name: /Alice Lee/ }).waitFor({ state: 'hidden' });
+  console.log('Chat menu archives, restores and confirms account-only deletion.');
 
   const denied = await session(outsider, desktop);
   await denied.goto(`${origin}/chat/${id}`);

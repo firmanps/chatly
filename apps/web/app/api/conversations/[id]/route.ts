@@ -1,5 +1,5 @@
 import type { NextRequest } from 'next/server';
-import { relayConversations } from '@/app/lib/server/auth-bff';
+import { relayConversations } from '@/lib/server/auth-bff';
 
 export async function GET(
   request: NextRequest,

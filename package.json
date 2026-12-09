@@ -4,7 +4,8 @@
   "description": "lightweight chat application",
   "scripts": {
     "lint": "turbo run lint",
-    "dev": "turbo run dev",
+    "dev": "turbo run dev //#dev:gateway",
+    "dev:gateway": "pnpm --filter web dev:gateway",
     "build": "turbo run build",
     "start": "turbo run start",
     "test": "turbo run test"

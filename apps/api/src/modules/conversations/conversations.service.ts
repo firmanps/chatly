@@ -8,6 +8,8 @@ import { isUUID } from 'class-validator';
 import { Prisma } from '../../generated/prisma/client';
 import { PrismaService } from '../../infrastructure/prisma/prisma.service';
 import { ConversationsRateLimitService } from './conversations-rate-limit.service';
+import type { ConversationStateDto } from './dto/conversation-state.dto';
+import { requireActiveMember } from './conversation-access';
 
 const publicUserSelect = {
   id: true,
@@ -15,7 +17,17 @@ const publicUserSelect = {
   avatar: true,
 } satisfies Prisma.UserSelect;
 
-const conversationSelect = () =>
+const unreadMessage = Prisma.sql`
+  m.sequence > cm.last_read_sequence
+  AND m.sender_id <> cm.user_id
+  AND m.deleted_at IS NULL
+  AND m.sequence > greatest(cm.joined_after_sequence, cm.cleared_through_sequence)
+  AND NOT EXISTS (
+    SELECT 1 FROM hidden_messages h WHERE h.user_id = cm.user_id AND h.message_id = m.id
+  )
+`;
+
+const conversationSelect = (userId: string) =>
   ({
     id: true,
     type: true,
@@ -29,10 +41,13 @@ const conversationSelect = () =>
         user: { select: publicUserSelect },
         lastReadSequence: true,
         joinedAfterSequence: true,
+        clearedThroughSequence: true,
+        archived: true,
         role: true,
       },
     },
     messages: {
+      where: { hiddenBy: { none: { userId } } },
       take: 1,
       orderBy: { sequence: 'desc' },
       select: {
@@ -75,6 +90,9 @@ export interface ConversationView {
   lastSequence: string;
   readPointers: { userId: string; sequence: string }[];
   unreadCount: number;
+  matchedMessage?: string;
+  archived?: boolean;
+  clearedThroughSequence?: string;
   lastMessageAt: Date | null;
   createdAt: Date;
   lastMessage: {
@@ -162,22 +180,78 @@ export class ConversationsService {
     userId: string,
     limit: number,
     cursor: string | undefined,
+    query?: string,
+    archived = false,
   ): Promise<ConversationListResult> {
     const position = cursor ? this.decodeCursor(cursor) : undefined;
+    if (query) await this.rateLimit.checkSearch(userId);
+    const pattern = query ? `%${query.replace(/[\\%_]/g, '\\$&')}%` : undefined;
+    const archiveFilter = archived
+      ? Prisma.sql`AND cm.archived = true`
+      : pattern
+        ? Prisma.empty
+        : Prisma.sql`AND cm.archived = false`;
     return this.prisma.$transaction(
       async (transaction) => {
         const page = await transaction.$queryRaw<
-          { id: string; createdAt: Date; lastMessageAt: Date | null }[]
+          {
+            id: string;
+            createdAt: Date;
+            lastMessageAt: Date | null;
+            matchedMessage: string | null;
+          }[]
         >`
           WITH visible AS (
-            SELECT c.id, c.created_at, CASE
-              WHEN c.last_sequence > cm.joined_after_sequence THEN c.last_message_at
-            END AS activity
+            SELECT c.id, c.created_at, latest.created_at AS activity,
+              ${pattern ? Prisma.sql`matched.preview` : Prisma.sql`NULL::text`} AS "matchedMessage"
             FROM conversation_members cm
             JOIN conversations c ON c.id = cm.conversation_id
+            LEFT JOIN LATERAL (
+              SELECT m.created_at FROM messages m
+              WHERE m.conversation_id = c.id AND m.sequence > greatest(cm.joined_after_sequence, cm.cleared_through_sequence)
+                AND NOT EXISTS (
+                  SELECT 1 FROM hidden_messages h WHERE h.user_id = cm.user_id AND h.message_id = m.id
+                )
+              ORDER BY m.sequence DESC LIMIT 1
+            ) latest ON TRUE
+            ${
+              pattern
+                ? Prisma.sql`
+              LEFT JOIN LATERAL (
+                SELECT CASE WHEN snippet.start_at > 1 THEN '…' ELSE '' END ||
+                  substring(m.content FROM snippet.start_at FOR 160) AS preview
+                FROM messages m
+                CROSS JOIN LATERAL (
+                  SELECT greatest(strpos(lower(m.content), lower(${query})) - 35, 1) AS start_at
+                ) snippet
+                WHERE m.conversation_id = c.id AND m.sequence > greatest(cm.joined_after_sequence, cm.cleared_through_sequence)
+                  AND m.type = 'TEXT' AND m.deleted_at IS NULL AND m.content IS NOT NULL
+                  AND m.content ILIKE ${pattern}
+                  AND NOT EXISTS (
+                    SELECT 1 FROM hidden_messages h WHERE h.user_id = cm.user_id AND h.message_id = m.id
+                  )
+                ORDER BY m.sequence DESC LIMIT 1
+              ) matched ON TRUE`
+                : Prisma.empty
+            }
             WHERE cm.user_id = ${userId}::uuid AND cm.left_at IS NULL
+              ${archiveFilter}
+              AND (cm.cleared_through_sequence IS NULL OR latest.created_at IS NOT NULL)
+            ${
+              pattern
+                ? Prisma.sql`AND (
+              matched.preview IS NOT NULL OR c.name ILIKE ${pattern} OR (
+                c.type = 'DIRECT' AND EXISTS (
+                  SELECT 1 FROM conversation_members peer JOIN users u ON u.id = peer.user_id
+                  WHERE peer.conversation_id = c.id AND peer.left_at IS NULL
+                    AND peer.user_id <> cm.user_id AND u.name ILIKE ${pattern}
+                )
+              )
+            )`
+                : Prisma.empty
+            }
           )
-          SELECT id, created_at AS "createdAt", activity AS "lastMessageAt"
+          SELECT id, created_at AS "createdAt", activity AS "lastMessageAt", "matchedMessage"
           FROM visible
           ${position ? this.cursorFilter(position) : Prisma.empty}
           ORDER BY activity DESC NULLS LAST, created_at DESC, id DESC
@@ -190,20 +264,23 @@ export class ConversationsService {
         if (!ids.length) return { items: [], hasMore: false, nextCursor: null };
         const rows = await transaction.conversation.findMany({
           where: { id: { in: ids } },
-          select: conversationSelect(),
+          select: conversationSelect(userId),
         });
         const byId = new Map(rows.map((row) => [row.id, row]));
         const unread = await this.getUnreadCounts(transaction, userId, ids);
         return {
-          items: ids.flatMap((id) => {
+          items: items.flatMap(({ id, matchedMessage }) => {
             const conversation = byId.get(id);
             return conversation
               ? [
-                  this.toConversationView(
-                    conversation,
-                    userId,
-                    unread.get(id) ?? 0,
-                  ),
+                  {
+                    ...this.toConversationView(
+                      conversation,
+                      userId,
+                      unread.get(id) ?? 0,
+                    ),
+                    ...(matchedMessage && { matchedMessage }),
+                  },
                 ]
               : [];
           }),
@@ -222,6 +299,44 @@ export class ConversationsService {
     );
   }
 
+  async updateState(
+    userId: string,
+    conversationId: string,
+    action: ConversationStateDto['action'],
+  ) {
+    const membership = { conversationId, userId, leftAt: null };
+    await this.prisma.$transaction(async (transaction) => {
+      if (action === 'delete') {
+        await requireActiveMember(transaction, conversationId, userId);
+        // Message creation increments this same row before inserting the message.
+        const [conversation] = await transaction.$queryRaw<
+          { sequence: bigint }[]
+        >`
+          SELECT last_sequence AS sequence FROM conversations WHERE id = ${conversationId}::uuid FOR UPDATE
+        `;
+        if (!conversation)
+          throw new NotFoundException('Conversation not found');
+        const updated = await transaction.conversationMember.updateMany({
+          where: membership,
+          data: {
+            archived: false,
+            clearedThroughSequence: conversation.sequence,
+          },
+        });
+        if (!updated.count)
+          throw new NotFoundException('Conversation not found');
+      } else {
+        const updated = await transaction.conversationMember.updateMany({
+          where: membership,
+          data: { archived: action === 'archive' },
+        });
+        if (!updated.count)
+          throw new NotFoundException('Conversation not found');
+      }
+    });
+    return { conversationId, userId };
+  }
+
   async getConversation(
     userId: string,
     conversationId: string,
@@ -233,7 +348,7 @@ export class ConversationsService {
             id: conversationId,
             members: { some: { userId, leftAt: null } },
           },
-          select: conversationSelect(),
+          select: conversationSelect(userId),
         });
         if (!conversation)
           throw new NotFoundException('Conversation not found');
@@ -280,6 +395,19 @@ export class ConversationsService {
     return { id: conversation.id, type: 'DIRECT', created: false };
   }
 
+  async getArchivedUnreadCount(userId: string) {
+    const [result] = await this.prisma.$queryRaw<{ count: bigint }[]>`
+      SELECT count(*) AS count
+      FROM conversation_members cm
+      WHERE cm.user_id = ${userId}::uuid AND cm.left_at IS NULL AND cm.archived = true
+        AND EXISTS (
+          SELECT 1 FROM messages m
+          WHERE m.conversation_id = cm.conversation_id AND ${unreadMessage}
+        )
+    `;
+    return { count: Number(result.count) };
+  }
+
   private async getUnreadCounts(
     transaction: Prisma.TransactionClient,
     userId: string,
@@ -292,12 +420,10 @@ export class ConversationsService {
       SELECT m.conversation_id AS "conversationId", count(*) AS count
       FROM conversation_members cm
       JOIN messages m ON m.conversation_id = cm.conversation_id
-        AND m.sequence > cm.last_read_sequence
       WHERE cm.user_id = ${userId}::uuid
         AND cm.left_at IS NULL
         AND cm.conversation_id IN (${Prisma.join(conversationIds.map((id) => Prisma.sql`${id}::uuid`))})
-        AND m.sender_id <> cm.user_id
-        AND m.deleted_at IS NULL
+        AND ${unreadMessage}
       GROUP BY m.conversation_id
     `;
     return new Map(
@@ -315,8 +441,11 @@ export class ConversationsService {
       ({ user }) => user.id === userId,
     );
     const floor = ownMember?.joinedAfterSequence ?? 0n;
+    const cleared = ownMember?.clearedThroughSequence;
+    const visibleAfter = cleared != null && cleared > floor ? cleared : floor;
     const latest = conversation.messages[0];
-    const lastMessage = latest && latest.sequence > floor ? latest : undefined;
+    const lastMessage =
+      latest && latest.sequence > visibleAfter ? latest : undefined;
     return {
       id: conversation.id,
       type: conversation.type,
@@ -340,10 +469,10 @@ export class ConversationsService {
           sequence: lastReadSequence.toString(),
         })),
       unreadCount,
+      ...(ownMember?.archived && { archived: true }),
+      ...(cleared != null && { clearedThroughSequence: cleared.toString() }),
       lastSequence: conversation.lastSequence.toString(),
-      lastMessageAt: group
-        ? (lastMessage?.createdAt ?? null)
-        : conversation.lastMessageAt,
+      lastMessageAt: lastMessage?.createdAt ?? null,
       createdAt: conversation.createdAt,
       lastMessage: lastMessage
         ? {

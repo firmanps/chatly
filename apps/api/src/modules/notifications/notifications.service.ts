@@ -86,6 +86,10 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
           leftAt: null,
           userId: { not: message.senderId },
           joinedAfterSequence: { lt: message.sequence },
+          OR: [
+            { clearedThroughSequence: null },
+            { clearedThroughSequence: { lt: message.sequence } },
+          ],
           lastReadSequence: { lt: message.sequence },
         },
         select: { userId: true },
@@ -115,7 +119,10 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
       JOIN messages m ON m.id = n.message_id
       JOIN conversation_members cm ON cm.conversation_id = m.conversation_id AND cm.user_id = n.user_id
       WHERE n.user_id = ${userId}::uuid AND m.deleted_at IS NULL
-        AND cm.left_at IS NULL AND m.sequence > cm.joined_after_sequence
+        AND cm.left_at IS NULL AND m.sequence > greatest(cm.joined_after_sequence, cm.cleared_through_sequence)
+        AND NOT EXISTS (
+          SELECT 1 FROM hidden_messages h WHERE h.user_id = n.user_id AND h.message_id = m.id
+        )
         ${
           before
             ? Prisma.sql`AND (n.created_at, n.id) < (
@@ -141,7 +148,10 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
       FROM messages m, conversation_members cm
       WHERE n.id = ${id}::uuid AND n.user_id = ${userId}::uuid AND m.id = n.message_id
         AND m.deleted_at IS NULL AND cm.user_id = n.user_id AND cm.conversation_id = m.conversation_id
-        AND cm.left_at IS NULL AND m.sequence > cm.joined_after_sequence
+        AND cm.left_at IS NULL AND m.sequence > greatest(cm.joined_after_sequence, cm.cleared_through_sequence)
+        AND NOT EXISTS (
+          SELECT 1 FROM hidden_messages h WHERE h.user_id = n.user_id AND h.message_id = m.id
+        )
       RETURNING n.id, n.read_at AS "readAt"
     `;
     if (!row) throw new NotFoundException('Notification not found');

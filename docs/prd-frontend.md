@@ -4,8 +4,8 @@
 
 | Informasi          | Detail                                                                         |
 | ------------------ | ------------------------------------------------------------------------------ |
-| Versi              | 1.2 — BFF local development                                                     |
-| Tanggal            | 8 Desember 2026                                                                |
+| Versi              | 1.3 — BFF local development                                                     |
+| Tanggal            | 9 Desember 2026                                                                |
 | Scope              | Web frontend (`apps/web`)                                                      |
 | Referensi utama    | `prd-backend.md` (Backend PRD, 8 Desember 2026)                        |
 | Target             | Aplikasi chat responsif bergaya WhatsApp, terintegrasi dengan NestJS           |
@@ -90,6 +90,8 @@ Usulan visual: layout familiar seperti WhatsApp, bukan salinan branding. Dark/li
 
 Desktop: sidebar navigasi tipis (chat, notifikasi, profil), daftar conversation dengan search/unread, panel chat dengan header, message list dan composer. Panel detail percakapan muncul bila dibutuhkan. Tablet: daftar dan chat menyesuaikan ruang. Mobile web: satu panel per layar; tombol kembali dari chat ke daftar; composer tetap terjangkau saat keyboard terbuka. Tidak perlu sidebar tiga kolom pada layar kecil.
 
+Pencarian pada beranda Chats mencari nama dan pesan di seluruh percakapan milik pengguna, baik aktif maupun arsip. Hasil percakapan arsip diberi label **Archived**; tampilan Archived chats tetap dapat membatasi daftar hanya ke percakapan arsip.
+
 | Route usulan             | Akses                | Isi                                  |
 | ------------------------ | -------------------- | ------------------------------------ |
 | `/login`                 | Publik               | Email/password dan Google            |
@@ -106,7 +108,7 @@ Route UI tidak harus sama dengan path backend. Gunakan modal/drawer untuk new ch
 
 ### UI states wajib
 
-- Loading skeleton, empty list, error + retry untuk fitur, offline/reconnecting, forbidden/not found. Jika autentikasi gagal memvalidasi route protected, redirect ke `/login`; jangan render halaman auth error/retry terpisah.
+- Loading skeleton, empty list, error + retry untuk fitur, forbidden/not found. Jika autentikasi gagal memvalidasi route protected, redirect ke `/login`; jangan render halaman auth error/retry terpisah. Gangguan Socket.IO ditangani otomatis di background tanpa banner atau tombol reconnect.
 - Empty chat menunjukkan ajakan memulai percakapan; jangan memakai data dummy sebagai hasil API.
 - Incoming/outgoing bubble, timestamp, pending/failed/sent, edited, deleted tombstone, reply preview, unread badge.
 - `sent` berarti server mengonfirmasi persistensi, bukan delivery ke perangkat penerima. Read indicator hanya berdasarkan read pointer backend; jangan membuat status delivered yang tidak didukung.
@@ -204,7 +206,7 @@ Namespace `/chat`, path `/socket.io/`; handshake access cookie dan origin valid.
 | group:updated                     | Listen | conversationId; refetch group                                       |
 | group:membership-revoked          | Listen | conversationId; purge private state                                 |
 
-ACK `{success:true,data:...}` atau `{success:false,code,message}`. Gunakan timeout usulan 10 detik, retry manual/terbatas dengan UUID sama. Server limit yang tercatat: 20 koneksi/IP/menit, 60 join/user/menit, 30 send/edit/delete per user/menit, 120 typing/user/menit, payload 16 KiB. Backoff reconnect dengan jitter; bila token expired refresh via HTTP lalu reconnect, jangan refresh untuk semua error handshake. Rate limit ditampilkan dan dihormati. Jangan mengirim typing atau read loop saat disconnected.
+ACK `{success:true,data:...}` atau `{success:false,code,message}`. Gunakan timeout usulan 10 detik, retry manual/terbatas untuk pesan dengan UUID sama. Server limit yang tercatat: 20 koneksi/IP/menit, 60 join/user/menit, 30 send/edit/delete per user/menit, 120 typing/user/menit, payload 16 KiB. Reconnect otomatis tanpa batas dengan exponential backoff dan jitter; bila token expired, pulihkan sesi via HTTP lalu sambungkan kembali. Jangan refresh untuk semua error handshake. Rate limit ditampilkan pada aksi terkait dan dihormati. Jangan mengirim typing atau read loop saat disconnected. Jangan menampilkan banner/status atau tombol reconnect global; kegagalan kirim ditampilkan pada bubble pesan terkait.
 
 ### Message ordering dan consistency
 
@@ -237,13 +239,14 @@ Path pada tabel adalah kontrak upstream NestJS (relatif terhadap base API aktual
 | GET    | `/users/search?q=...&limit=20&cursor=...`                 | Search user                                           |
 | GET    | `/users/:id`                                              | Public profile                                        |
 | POST   | `/conversations/direct`                                   | Create/open direct `{recipientId}`                    |
-| GET    | `/conversations?limit=20&cursor=...`                      | List                                                  |
+| GET    | `/conversations?limit=20&cursor=...`                      | List; `q` mencari aktif dan arsip, `archived=1` membatasi ke arsip |
 | GET    | `/conversations/:id`                                      | Detail                                                |
 | GET    | `/conversations/:id/messages?before=...&limit=30`         | Older history                                         |
 | GET    | `/conversations/:id/messages?afterSequence=...&limit=100` | Catch-up                                              |
 | POST   | `/conversations/:id/messages`                             | HTTP send fallback; UUID sama                         |
 | PATCH  | `/conversations/:id/messages/:messageId`                  | Edit `{content}`                                      |
 | DELETE | `/conversations/:id/messages/:messageId`                  | Tombstone                                             |
+| DELETE | `/conversations/:id/messages/:messageId/me`               | Sembunyikan pesan untuk akun yang sedang login        |
 | POST   | `/conversations/:id/read`                                 | `{sequence: "42"}`                                    |
 | POST   | `/conversations/group`                                    | `{name,memberIds}`                                    |
 | PATCH  | `/conversations/:id`                                      | Rename group                                          |
@@ -342,9 +345,9 @@ BACKEND_API_URL=http://127.0.0.1:4002
 APP_ORIGIN=http://localhost:8080
 ```
 
-Jalankan Next.js dan NestJS langsung sebagai proses development, masing-masing dari terminal terpisah: `pnpm --filter web dev` dan `pnpm --filter api dev`. Next.js melayani UI dan BFF REST; NestJS menjalankan REST upstream dan Socket.IO. Gunakan PostgreSQL dan Redis yang sudah tersedia beserta konfigurasi koneksi lokal backend yang ada; jangan menambah layanan atau provisioning database/cache ke scope frontend.
+Jalankan `pnpm dev` dari root untuk memulai Next.js, NestJS, dan local gateway bersamaan. Jika proses dijalankan terpisah, gunakan `pnpm --filter web dev`, `pnpm --filter api dev`, dan `pnpm --filter web dev:gateway`. Next.js melayani UI dan BFF REST; NestJS menjalankan REST upstream dan Socket.IO. Gunakan PostgreSQL dan Redis yang sudah tersedia beserta konfigurasi koneksi lokal backend yang ada; jangan menambah layanan atau provisioning database/cache ke scope frontend.
 
-Akses UI melalui local same-origin proxy yang tersedia di lingkungan development. Proxy meneruskan `/` dan `/api/` ke Next.js (contoh port development `3000`) dan `/socket.io/` ke NestJS (contoh port API `4002`), serta mendukung WebSocket upgrade dan polling Socket.IO bila diaktifkan. `APP_ORIGIN` adalah origin proxy yang dibuka browser. `BACKEND_API_URL` hanya dibaca server Next.js untuk koneksi upstream; jangan memakai `NEXT_PUBLIC_*` atau mengirim URL NestJS ke browser. Port hanya contoh; gunakan port dan proxy lokal yang tersedia. Docker, Dockerfile, Docker Compose, provisioning/configurasi infrastruktur, serta konfigurasi deployment production tidak dibuat atau diubah dalam scope ini.
+Akses UI melalui `http://localhost:8080`, bukan langsung ke Next.js `:3000`. Proxy meneruskan `/` dan `/api/` ke Next.js serta `/socket.io/` ke NestJS port `4002`, dengan dukungan WebSocket upgrade dan polling Socket.IO. `APP_ORIGIN` dan backend `FRONTEND_URL` harus sama persis dengan origin proxy yang dibuka browser (`http://localhost:8080`). `BACKEND_API_URL` hanya dibaca server Next.js untuk koneksi upstream; jangan memakai `NEXT_PUBLIC_*` atau mengirim URL NestJS ke browser. Sesuaikan ketiga nilai origin/port jika port lokal berbeda. Docker, Dockerfile, Docker Compose, provisioning/configurasi infrastruktur, serta konfigurasi deployment production tidak dibuat atau diubah dalam scope ini.
 
 ## 13. Security dan non-functional requirements
 
@@ -356,7 +359,7 @@ Akses UI melalui local same-origin proxy yang tersedia di lingkungan development
 | BFF isolation   | URL internal NestJS tidak muncul di browser; tidak ada akses browser langsung, arbitrary proxy, atau forwarding header tak terpercaya |
 | Cookie relay    | Set-Cookie multi-header, Path mapping, rotation dan clear konsisten; access cookie tersedia untuk socket                    |
 | Privacy         | Purge cache revoked group, no sensitive telemetry, private blob cleanup                                                     |
-| Reliability     | ACK/retry idempotent, reconnect resync, race handling, offline indicator                                                    |
+| Reliability     | ACK/retry idempotent, reconnect dan resync otomatis di background, race handling; tidak ada banner reconnect global          |
 | Accessibility   | Keyboard navigation, focus management, aria-label, status accessible, kontras memadai                                       |
 | Responsiveness  | Uji mobile 360 px, tablet, desktop; no horizontal overflow; composer tidak tertutup                                         |
 | Performance     | Cursor pagination, lazy media, debounce, batched invalidation; virtualisasi hanya bila diperlukan berdasarkan pengukuran    |
@@ -422,18 +425,32 @@ BFF lokal tidak meneruskan klaim IP dari browser. Konfigurasikan kredensial OAut
 
 ### FE Phase 3 — Text chat & realtime (P0 release gate)
 
-- [ ] History pagination, scroll dan composer
-- [ ] Socket lifecycle, join/leave, send/ACK/incoming events
-- [ ] Optimistic message, UUID retry, dedup, ordering, HTTP fallback bila diperlukan
-- [ ] Reconnect/catch-up dan token expiry/revocation
-- [ ] Two-user browser E2E dan nonmember gate
+- [x] History pagination, scroll dan composer
+- [x] Socket lifecycle, join/leave, send/ACK/incoming events
+- [x] Optimistic message, UUID retry, dedup, ordering, HTTP fallback bila diperlukan
+- [x] Reconnect/catch-up dan token expiry/revocation
+- [x] Two-user browser E2E dan nonmember gate
+
+**Implementasi Phase 3.** Riwayat dan fallback kirim memakai BFF `/api/conversations/:id/messages`. Riwayat awal memuat 30 pesan dan pagination pesan lama menjaga posisi scroll. Client memakai satu koneksi Socket.IO WebSocket per tab/sesi dan bergabung setelah detail percakapan valid. Bubble pending menjadi pesan terkirim setelah ACK, respons HTTP, atau event yang mengonfirmasi persistensi. Retry mempertahankan payload dan UUID. Klien mengurutkan sequence memakai `BigInt`. Reconnect memvalidasi ulang detail, memuat ulang daftar dan rentang riwayat yang sudah dibuka, lalu mengambil pesan terlewat dengan `afterSequence` sambil menampung event yang masuk. Pencabutan sesi membawa browser ke login.
+
+**Gateway development.** `pnpm dev` menjalankan gateway default `http://localhost:8080` bersama Next.js port `3000` dan NestJS port `4002`. Buka aplikasi melalui gateway tersebut agar REST dan Socket.IO same-origin. Jika Next.js/NestJS dijalankan manual, jalankan `pnpm --filter web dev:gateway` secara terpisah. Untuk port berbeda, gunakan `CHATLY_GATEWAY_PORT`, `CHATLY_WEB_PORT`, dan `CHATLY_API_PORT`; samakan `APP_ORIGIN` web dan `FRONTEND_URL` API dengan origin gateway. Gateway ini untuk development lokal.
+
+**Verifikasi 9 Desember 2026.** `pnpm lint`, `pnpm --filter web typecheck`, dan `pnpm build` lulus. `pnpm --filter web test:phase3:contract` lulus 3/3, termasuk cursor eksklusif, UUID fallback, deduplikasi, urutan di atas batas aman `Number` (FT16), dan filter cookie gateway. `pnpm --filter web test:phase3:browser` lulus melalui gateway lokal dengan Next.js build produksi, NestJS, PostgreSQL dan Redis terisolasi. Dua akun peserta memakai browser context terpisah, dan akun ketiga menguji akses nonmember. Skenario mencakup FT10–FT15 dan FT17–FT18 serta fallback HTTP. ACK hilang, ACK terlambat, dan respons catch-up tertunda dipicu lewat intersepsi transport pada skenario browser. Untuk mengulangnya, gunakan `CHATLY_E2E_ORIGIN`, `CHATLY_E2E_EMAIL_A`, `CHATLY_E2E_EMAIL_B`, `CHATLY_E2E_EMAIL_C`, `CHATLY_E2E_PASSWORD`, dan `CHATLY_E2E_ACCESS_SECRET` dari lingkungan uji terisolasi.
 
 ### FE Phase 4 — Messaging improvements
 
-- [ ] Reply, edit, delete, tombstone
-- [ ] Read receipts, unread count
-- [ ] Typing, presence, last seen
-- [ ] Resync edit/delete dan multi-device
+- [x] Reply, edit, delete, tombstone
+- [x] Read receipts, unread count
+- [x] Typing, presence, last seen
+- [x] Resync edit/delete dan multi-device
+
+**Implementasi Phase 4.** Menu bubble menyediakan reply, edit pesan teks sendiri, dan konfirmasi hapus. Reply membawa `replyToId` yang sama pada retry dengan UUID awal. Edit/hapus memakai Socket.IO setelah join dan route BFF `PATCH`/`DELETE /api/conversations/:id/messages/:messageId` bila socket belum siap atau payload edit melampaui batas socket. ACK, event, dan history memakai penggabungan versi yang sama. Tombstone mempertahankan posisi pesan. Reconnect memvalidasi ulang rentang riwayat yang sudah dimuat.
+
+Penanda baca dikirim melalui BFF untuk pesan yang terlihat pada tab aktif. Event `message:read` menampilkan tanda `Read` bagi pengirim chat langsung dan memuat ulang hitungan belum dibaca pada sesi lain milik akun pembaca. Typing dibatasi per room dan dibersihkan ketika berhenti mengetik, mengirim, berpindah chat, atau disconnect. Presence chat langsung memakai snapshot dan event backend, termasuk `lastSeenAt` ketika akun sudah offline.
+
+**Opsi hapus.** `Delete for me` menyembunyikan pesan untuk akun sendiri dari riwayat, pencarian, preview, dan hitungan unread. Event privat serta catch-up menerapkan penyembunyian di sesi lain. `Delete for everyone` tersedia untuk pengirim dan menyisakan tombstone bagi peserta yang masih melihat pesan tersebut.
+
+**Verifikasi 9 Desember 2026.** Lint, typecheck, build web/API, kontrak Phase 2 (2/2) dan Phase 3 (5/5) lulus. Smoke Chrome Phase 2 lulus dengan respons API simulasi. Smoke Chrome Phase 3 dan Phase 4 lulus melalui gateway lokal, NestJS, PostgreSQL terisolasi, dan indeks Redis test dengan adapter Socket.IO aktif. FT19–FT22 mencakup edit/tombstone saat penerima offline, event baca terlambat, badge lintas sesi, typing yang hilang setelah disconnect, dan last seen setelah perangkat terakhir keluar. Regresi Phase 3 turut menguji retry reply setelah ACK hilang. Ulangi Phase 4 dengan `pnpm --filter web test:phase4:browser` dan variabel `CHATLY_E2E_ORIGIN`, `CHATLY_E2E_EMAIL_A`, `CHATLY_E2E_EMAIL_B`, dan `CHATLY_E2E_PASSWORD` dari lingkungan uji.
 
 ### FE Phase 5 — Group chat
 
@@ -504,7 +521,7 @@ Gunakan test environment terisolasi, mock email dan media pada CI, browser E2E d
 | FT41 | Login/refresh/logout dengan beberapa Set-Cookie | Semua cookie diteruskan terpisah, Path benar, tidak ada cookie lama tertinggal |
 | FT42 | OAuth callback dan Location                     | State valid, callback BFF, tidak ada open redirect/internal host               |
 | FT43 | Upload multipart dan download media             | BFF menjaga payload, status, MIME, no-store; nonmember ditolak                 |
-| FT44 | Proxy socket upgrade/polling/expiry             | Cookie access terkirim, refresh cookie tidak terkirim, reconnect valid         |
+| FT44 | Proxy socket upgrade/polling/expiry             | Cookie access benar, refresh tidak terkirim, auto-reconnect/resync, tanpa banner |
 | FT45 | SSR dan shared cache lintas akun                | Tidak ada data privat bocor; refresh cookie sampai browser                     |
 | FT46 | Upstream timeout dan error                      | Error aman, tidak expose alamat internal atau retry mutasi tanpa kontrol       |
 
@@ -528,3 +545,4 @@ Baca `PRD backend terbaru` dan `prd-frontend.md`. Periksa `apps/web` dan kontrak
 
 - v1.1: BFF wajib untuk seluruh layar, REST/auth/media, gateway same-origin Socket.IO, private NestJS, cookie relay, OAuth callback dan pengujian isolasi. Menggantikan keputusan v1.0 akses langsung browser ke NestJS. Fitur dan checkpoint frontend tetap; belum ada implementasi/pengujian baru.
 - v1.2: Scope dibatasi ke local development dengan Next.js dan NestJS langsung serta PostgreSQL/Redis yang sudah tersedia. Menetapkan BFF REST dan local same-origin proxy Socket.IO; mengeluarkan Docker, Dockerfile, Docker Compose, konfigurasi infrastruktur dan deployment production dari scope.
+- v1.3: `pnpm dev` menyalakan local Socket.IO gateway dan konfigurasi origin diselaraskan ke `localhost:8080`. Reconnect Socket.IO berjalan otomatis tanpa batas di background; UI tidak menampilkan banner atau tombol reconnect.

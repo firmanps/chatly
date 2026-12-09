@@ -47,7 +47,11 @@ describe('MessagesService', () => {
     $queryRaw: jest.fn().mockResolvedValue([]),
     conversationMember: {
       findUnique: jest.fn<
-        Promise<{ id: string; joinedAfterSequence: bigint } | null>,
+        Promise<{
+          id: string;
+          joinedAfterSequence: bigint;
+          clearedThroughSequence?: bigint;
+        } | null>,
         [Prisma.ConversationMemberFindUniqueArgs]
       >(),
     },
@@ -64,7 +68,7 @@ describe('MessagesService', () => {
       >(),
       create: jest.fn<Promise<MessageRecord>, [Prisma.MessageCreateArgs]>(),
       findMany: jest.fn<
-        Promise<MessageRecord[]>,
+        Promise<Array<MessageRecord & { hiddenBy: { userId: string }[] }>>,
         [Prisma.MessageFindManyArgs]
       >(),
     },
@@ -204,11 +208,9 @@ describe('MessagesService', () => {
       id: 'member-id',
       joinedAfterSequence: 0n,
     });
-    prisma.message.findMany.mockResolvedValue([
-      message(3n),
-      message(2n),
-      message(1n),
-    ]);
+    prisma.message.findMany.mockResolvedValue(
+      [3n, 2n, 1n].map((sequence) => ({ ...message(sequence), hiddenBy: [] })),
+    );
 
     await expect(
       messages.listMessages(conversationId, userId, 2, '4'),
@@ -222,9 +224,30 @@ describe('MessagesService', () => {
     });
     expect(prisma.message.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { conversationId, sequence: { gt: 0n, lt: 4n } },
+        where: {
+          conversationId,
+          hiddenBy: { none: { userId } },
+          sequence: { gt: 0n, lt: 4n },
+        },
         orderBy: { sequence: 'desc' },
         take: 3,
+      }),
+    );
+  });
+
+  it('excludes cleared history even when the requested catch-up starts earlier', async () => {
+    transactionClient.conversationMember.findUnique.mockResolvedValue({
+      id: 'member-id',
+      joinedAfterSequence: 0n,
+      clearedThroughSequence: 5n,
+    });
+    prisma.message.findMany.mockResolvedValue([]);
+
+    await messages.listMessages(conversationId, userId, 2, undefined, '3');
+
+    expect(prisma.message.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { conversationId, sequence: { gt: 5n, lt: undefined } },
       }),
     );
   });
@@ -234,11 +257,9 @@ describe('MessagesService', () => {
       id: 'member-id',
       joinedAfterSequence: 0n,
     });
-    prisma.message.findMany.mockResolvedValue([
-      message(5n),
-      message(6n),
-      message(7n),
-    ]);
+    prisma.message.findMany.mockResolvedValue(
+      [5n, 6n, 7n].map((sequence) => ({ ...message(sequence), hiddenBy: [] })),
+    );
 
     await expect(
       messages.listMessages(conversationId, userId, 2, undefined, '4'),

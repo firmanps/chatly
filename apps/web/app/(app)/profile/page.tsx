@@ -9,10 +9,10 @@ import { ErrorAlert } from '@/components/error-alert';
 import { Button } from '@/components/ui/button';
 import { Camera, LogOut, Mail, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { useRef, useState, type FormEvent } from 'react';
-import { AuthError, logout } from '@/app/lib/auth-api';
-import { profileApi } from '@/app/lib/profile-api';
-import { avatarUrl } from '@/app/lib/avatar-url';
-import { useAuthAction } from '@/app/lib/use-auth-action';
+import { AuthError, logout } from '@/lib/auth-api';
+import { profileApi } from '@/lib/profile-api';
+import { avatarUrl } from '@/lib/avatar-url';
+import { useAuthAction } from '@/lib/use-auth-action';
 import { Avatar } from '@/components/avatar';
 import { ProtectedPage, useActiveProfile } from '@/components/auth-gate';
 import { BottomNav } from '@/components/bottom-nav';
@@ -48,7 +48,7 @@ function ProfileContent() {
       const update = await profileApi.updateName(nextName);
       updateProfile(update);
       setDraft(null);
-      toast.success('Display name updated.');
+      toast.success('name updated.');
     });
   }
 
@@ -140,7 +140,7 @@ function ProfileContent() {
         <div className="profile-fields">
           <form onSubmit={saveName} aria-busy={action.pending}>
             <Field
-              label="Display name"
+              label="Name"
               maxLength={50}
               value={name}
               disabled={pending}

@@ -259,6 +259,9 @@ importers:
       shadcn:
         specifier: ^4.24.1
         version: 4.24.1
+      socket.io-client:
+        specifier: ^4.8.4
+        version: 4.8.4
       sonner:
         specifier: ^2.0.7
         version: 2.0.7(react-dom@19.3.0(react@19.3.0))(react@19.3.0)

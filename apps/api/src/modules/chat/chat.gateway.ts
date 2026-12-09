@@ -467,13 +467,7 @@ export class ChatGateway
         if (!socket.rooms.has(conversationRoom(id)))
           throw new NotFoundException('Conversation not found');
         if (active)
-          this.typing.start(
-            socket.id,
-            id,
-            userId,
-            this.publishTyping,
-            this.clustered,
-          );
+          this.typing.start(socket.id, id, userId, this.publishTyping, true);
         else this.typing.stop(socket.id, id, userId, this.publishTyping);
       });
       this.ack(ack, { success: true });
@@ -551,21 +545,12 @@ export class ChatGateway
       });
       if (isTyping && !members.some((member) => member.userId === userId))
         return;
-      const peers = new Set(
-        members
-          .filter((member) => member.userId !== userId)
-          .map((member) => member.userId),
-      );
-      const room = conversationRoom(conversationId);
-      const sockets = [
-        ...(this.namespace.adapter.rooms.get(room) ?? []),
-      ].filter((id) => {
-        const socket = this.namespace.sockets.get(id);
-        return socket && peers.has(this.identities.get(socket)?.userId ?? '');
-      });
-      if (sockets.length)
+      const peerRooms = members
+        .filter((member) => member.userId !== userId)
+        .map((member) => userRoom(member.userId));
+      if (peerRooms.length)
         this.namespace.local
-          .to(sockets)
+          .to(peerRooms)
           .emit('typing:updated', { conversationId, userId, isTyping });
     });
   }
@@ -609,16 +594,33 @@ export class ChatGateway
     data,
   }: MessageEvent): Promise<void> {
     const { conversationId } = data;
+    if (name === 'conversation:state') {
+      this.namespace.local.to(userRoom(data.userId)).emit(name, data);
+      return;
+    }
+    if (name === 'message:hidden' && 'messageId' in data) {
+      this.namespace.local.to(userRoom(data.userId)).emit(name, data);
+      return;
+    }
+    if (!('sequence' in data)) return;
     await this.prisma.$transaction(async (transaction) => {
-      const group = await lockGroup(transaction, conversationId, 'read');
+      await lockGroup(transaction, conversationId, 'read');
       const sequence = BigInt(data.sequence);
       const members = await transaction.conversationMember.findMany({
         where: {
           conversationId,
           leftAt: null,
           joinedAfterSequence: { lt: sequence },
+          OR: [
+            { clearedThroughSequence: null },
+            { clearedThroughSequence: { lt: sequence } },
+          ],
         },
-        select: { userId: true, joinedAfterSequence: true },
+        select: {
+          userId: true,
+          joinedAfterSequence: true,
+          clearedThroughSequence: true,
+        },
       });
       if (
         'userId' in data &&
@@ -626,17 +628,32 @@ export class ChatGateway
       )
         return;
       const reply =
-        group && 'replyToId' in data && data.replyToId
+        'replyToId' in data && data.replyToId
           ? await transaction.message.findUnique({
               where: { id: data.replyToId },
-              select: { sequence: true, deletedAt: true },
+              select: {
+                sequence: true,
+                deletedAt: true,
+                hiddenBy: { select: { userId: true } },
+              },
             })
           : null;
+      const hiddenFor =
+        'id' in data
+          ? await transaction.hiddenMessage.findMany({
+              where: { messageId: data.id },
+              select: { userId: true },
+            })
+          : [];
       for (const member of members) {
+        if (hiddenFor.some(({ userId }) => userId === member.userId)) continue;
         const target = this.namespace.local.to(userRoom(member.userId));
         const payload =
           reply && 'replyTo' in data && data.replyTo
-            ? reply.sequence <= member.joinedAfterSequence
+            ? reply.sequence <= member.joinedAfterSequence ||
+              (member.clearedThroughSequence != null &&
+                reply.sequence <= member.clearedThroughSequence) ||
+              reply.hiddenBy.some(({ userId }) => userId === member.userId)
               ? { ...data, replyTo: null, replyToId: null }
               : {
                   ...data,

@@ -4,9 +4,9 @@ import { ErrorAlert } from '@/components/error-alert';
 import { Button } from '@/components/ui/button';
 import { useRouter } from 'next/navigation';
 import type { FormEvent } from 'react';
-import { authApi } from '@/app/lib/auth-api';
-import { saveAuthFlow } from '@/app/lib/auth-flow';
-import { useAuthAction } from '@/app/lib/use-auth-action';
+import { authApi } from '@/lib/auth-api';
+import { saveAuthFlow } from '@/lib/auth-flow';
+import { useAuthAction } from '@/lib/use-auth-action';
 import { AuthFrame } from '@/components/auth-frame';
 import { EmailField } from '@/components/form-fields';
 

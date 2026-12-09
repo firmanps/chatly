@@ -83,6 +83,8 @@ export interface ListMessagesResult {
   items: MessageView[];
   nextCursor: string | null;
   hasMore: boolean;
+  hiddenIds?: string[];
+  lastSequence?: string;
 }
 
 const maxDatabaseBigInt = 9223372036854775807n;
@@ -133,11 +135,8 @@ export class MessagesService {
   ) {
     return this.prisma.$transaction(async (transaction) => {
       await lockGroup(transaction, conversationId, 'read');
-      const { joinedAfterSequence } = await requireActiveMember(
-        transaction,
-        conversationId,
-        senderId,
-      );
+      const { visibleAfterSequence: joinedAfterSequence } =
+        await requireActiveMember(transaction, conversationId, senderId);
       const targetId = replyToId?.toLowerCase() ?? null;
       const existing = await this.findRetry(
         transaction,
@@ -177,11 +176,8 @@ export class MessagesService {
     try {
       return await this.prisma.$transaction(async (transaction) => {
         await lockGroup(transaction, conversationId, 'write');
-        const { joinedAfterSequence } = await requireActiveMember(
-          transaction,
-          conversationId,
-          senderId,
-        );
+        const { visibleAfterSequence: joinedAfterSequence } =
+          await requireActiveMember(transaction, conversationId, senderId);
 
         const existing = await this.findRetry(
           transaction,
@@ -251,11 +247,8 @@ export class MessagesService {
 
       return this.prisma.$transaction(async (transaction) => {
         await lockGroup(transaction, conversationId, 'read');
-        const { joinedAfterSequence } = await requireActiveMember(
-          transaction,
-          conversationId,
-          senderId,
-        );
+        const { visibleAfterSequence: joinedAfterSequence } =
+          await requireActiveMember(transaction, conversationId, senderId);
 
         const existing = await this.findRetry(
           transaction,
@@ -316,11 +309,8 @@ export class MessagesService {
   ): Promise<{ message: MessageView; changed: boolean }> {
     return this.prisma.$transaction(async (transaction) => {
       await lockGroup(transaction, conversationId, 'write');
-      const { joinedAfterSequence } = await requireActiveMember(
-        transaction,
-        conversationId,
-        userId,
-      );
+      const { visibleAfterSequence: joinedAfterSequence } =
+        await requireActiveMember(transaction, conversationId, userId);
 
       // Serialize edit/delete and preserve the original hash for pre-Phase 6 rows.
       const locked = await transaction.$queryRaw<{ id: string }[]>`
@@ -386,6 +376,31 @@ export class MessagesService {
     });
   }
 
+  async hideMessage(conversationId: string, userId: string, messageId: string) {
+    return this.prisma.$transaction(async (transaction) => {
+      await lockGroup(transaction, conversationId, 'write');
+      const { visibleAfterSequence: joinedAfterSequence } =
+        await requireActiveMember(transaction, conversationId, userId);
+      const message = await transaction.message.findFirst({
+        where: {
+          id: messageId,
+          conversationId,
+          sequence: { gt: joinedAfterSequence },
+        },
+        select: { id: true },
+      });
+      if (!message) throw new NotFoundException('Message not found');
+      const result = await transaction.hiddenMessage.createMany({
+        data: [{ userId, messageId: message.id }],
+        skipDuplicates: true,
+      });
+      return {
+        changed: result.count > 0,
+        data: { conversationId, messageId: message.id, userId },
+      };
+    });
+  }
+
   async markRead(conversationId: string, userId: string, value: string) {
     const sequence = this.parseSequence(value, 'read');
     return this.prisma.$transaction(async (transaction) => {
@@ -396,7 +411,7 @@ export class MessagesService {
         conversationId,
         userId,
       );
-      if (sequence <= member.joinedAfterSequence)
+      if (sequence <= member.visibleAfterSequence)
         throw new BadRequestException('Invalid read sequence');
       const message = await transaction.message.findUnique({
         where: { conversationId_sequence: { conversationId, sequence } },
@@ -446,16 +461,14 @@ export class MessagesService {
 
     return this.prisma.$transaction(async (transaction) => {
       await lockGroup(transaction, conversationId, 'read');
-      const { joinedAfterSequence } = await requireActiveMember(
-        transaction,
-        conversationId,
-        userId,
-      );
+      const { visibleAfterSequence: joinedAfterSequence } =
+        await requireActiveMember(transaction, conversationId, userId);
 
       const isCatchUp = after !== undefined;
       const rows = await transaction.message.findMany({
         where: {
           conversationId,
+          ...(!isCatchUp && { hiddenBy: { none: { userId } } }),
           sequence: {
             gt:
               after !== undefined && after > joinedAfterSequence
@@ -474,16 +487,42 @@ export class MessagesService {
         },
         orderBy: { sequence: isCatchUp ? 'asc' : 'desc' },
         take: limit + 1,
-        select: messageSelect,
+        select: {
+          ...messageSelect,
+          hiddenBy: { where: { userId }, select: { userId: true } },
+          replyTo: {
+            select: {
+              ...messageSelect.replyTo.select,
+              hiddenBy: { where: { userId }, select: { userId: true } },
+            },
+          },
+        },
       });
       const hasMore = rows.length > limit;
       const items = hasMore ? rows.slice(0, limit) : rows;
       const lastItem = items.at(-1);
+      const hiddenIds = isCatchUp
+        ? items.filter(({ hiddenBy }) => hiddenBy.length).map(({ id }) => id)
+        : [];
 
       return {
-        items: items.map((message) =>
-          this.toMessageView(message, joinedAfterSequence),
+        items: items.flatMap(({ hiddenBy, replyTo, ...message }) =>
+          hiddenBy.length
+            ? []
+            : [
+                this.toMessageView(
+                  {
+                    ...message,
+                    replyTo: replyTo?.hiddenBy.length ? null : replyTo,
+                  },
+                  joinedAfterSequence,
+                ),
+              ],
         ),
+        ...(hiddenIds.length && {
+          hiddenIds,
+          lastSequence: lastItem?.sequence.toString(),
+        }),
         hasMore,
         nextCursor: hasMore && lastItem ? lastItem.sequence.toString() : null,
       };

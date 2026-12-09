@@ -13,8 +13,9 @@ import {
   readSession,
   sessionEndedEvent,
   type AuthProfile,
-} from '@/app/lib/auth-api';
-import { saveAuthFlow } from '@/app/lib/auth-flow';
+} from '@/lib/auth-api';
+import { saveAuthFlow } from '@/lib/auth-flow';
+import { ChatSocketProvider } from './chat-socket';
 
 const AuthContext = createContext<{
   profile: AuthProfile | null;
@@ -90,7 +91,9 @@ export function AuthProvider({
 
   return (
     <AuthContext.Provider value={{ profile, updateProfile }}>
-      {children}
+      {profile ? (
+        <ChatSocketProvider key={profile.id} accountId={profile.id}>{children}</ChatSocketProvider>
+      ) : children}
     </AuthContext.Provider>
   );
 }

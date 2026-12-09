@@ -3,15 +3,14 @@
 import { AppPageSkeleton } from '@/components/page-skeleton';
 import { Item } from '@/components/ui/item';
 import { ScreenScroll } from '@/components/screen-scroll';
-import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Search, UserRoundSearch, X } from 'lucide-react';
 import { useRouter } from 'next/navigation';
-import { useEffect, useState } from 'react';
-import { conversationApi, conversationKeys } from '@/app/lib/conversation-api';
-import { avatarUrl } from '@/app/lib/avatar-url';
+import { useEffect, useRef, useState } from 'react';
+import { conversationApi, conversationKeys } from '@/lib/conversation-api';
+import { avatarUrl } from '@/lib/avatar-url';
 import { Avatar } from '@/components/avatar';
 import { ProtectedPage, useActiveProfile } from '@/components/auth-gate';
 import { BackLink } from '@/components/back-link';
@@ -23,6 +22,7 @@ function SearchContent() {
   const { profile } = useActiveProfile();
   const router = useRouter();
   const queryClient = useQueryClient();
+  const searchInput = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState('');
   const [settledTerm, setSettledTerm] = useState('');
   const term = query.trim();
@@ -50,8 +50,9 @@ function SearchContent() {
       <header className="search-header">
         <BackLink />
         <div className="search-box">
-          <Search size={16} />
-          <Input
+          <Search size={18} aria-hidden="true" />
+          <input
+            ref={searchInput}
             autoFocus
             type="text"
             aria-label="Search by name"
@@ -63,9 +64,14 @@ function SearchContent() {
           {query && (
             <Button
               variant="ghost"
+              size="icon"
+              className="rounded-full"
               type="button"
               aria-label="Clear"
-              onClick={() => setQuery('')}
+              onClick={() => {
+                setQuery('');
+                searchInput.current?.focus();
+              }}
             >
               <X size={16} />
             </Button>

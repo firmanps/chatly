@@ -92,7 +92,7 @@ async function readProfile() {
 let pendingSession: Promise<AuthProfile | null> | undefined;
 export const sessionEndedEvent = 'chatly:session-ended';
 
-function notifySessionEnded() {
+export function notifySessionEnded() {
   saveAuthFlow(null);
   window.dispatchEvent(new Event(sessionEndedEvent));
   try {
