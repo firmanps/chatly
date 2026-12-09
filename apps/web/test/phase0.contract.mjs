@@ -71,3 +71,25 @@ test('relays the configured Google authorization redirect and callback through t
   assert.equal(result.status, 302);
   assert.equal(result.headers.get('Location'), '/');
 });
+
+test('returns Google callback failures to login using only a fixed reason', async (t) => {
+  for (const [status, query, reason] of [
+    [401, 'state=fixture&code=fixture', 'expired'],
+    [401, 'state=fixture&error=access_denied', 'cancelled'],
+    [409, 'state=fixture&code=fixture', 'account-exists'],
+    [503, 'state=fixture&code=fixture', 'unavailable'],
+  ]) {
+    const upstream = t.mock.method(globalThis, 'fetch', async () =>
+      Response.json({ success: false, message: 'Internal fixture detail' }, { status }),
+    );
+    const nextUrl = new URL(`${origin}/api/auth/google/callback?${query}`);
+    const response = await relayAuth(Object.assign(new Request(nextUrl), {
+      nextUrl, cookies: { get: () => undefined },
+    }), 'google/callback');
+    assert.equal(response.status, 303);
+    assert.equal(response.headers.get('Location'), `/login?googleError=${reason}`);
+    assert.equal(response.headers.get('Cache-Control'), 'private, no-store');
+    assert.equal(await response.text(), '');
+    upstream.mock.restore();
+  }
+});

@@ -83,6 +83,9 @@ svg { display: block; flex-shrink: 0; }
 .code:focus-within span[data-active=true] { outline: 1px solid var(--primary); }
 .code-hint { margin-top: 12px; text-align: center; color: var(--subtle); font-size: 12px; }
 .error { color: var(--danger); font-size: 14px; }
+.login-alert { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border: 1px solid #fecaca; border-radius: 14px; background: #fef2f2; color: #991b1b; font-size: 14px; line-height: 1.45; }
+.login-alert-message { font-weight: 600; overflow-wrap: anywhere; }
+.login-alert-hint { margin-top: 2px; color: #7f1d1d; font-size: 13px; }
 
 .scroll-area { min-height: 0; flex: 1; overflow-y: auto; }
 .bottom-nav { display: grid; grid-template-columns: repeat(3, 1fr); border-top: 1px solid var(--border); padding-bottom: env(safe-area-inset-bottom); }

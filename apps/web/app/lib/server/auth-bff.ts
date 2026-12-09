@@ -102,6 +102,20 @@ function redirectLocation(action: string, location: string, origin: string) {
 export async function relayAuth(request: NextRequest, action: string) {
   const cookieNames = routes.get(`${request.method} ${action}`);
   if (!cookieNames) return failure(404, 'Endpoint not found');
+  const isGoogleFlow = action === 'google' || action === 'google/callback';
+  function googleFailure(status: number, headers = privateHeaders()) {
+    let reason = 'unavailable';
+    if (status === 409) reason = 'account-exists';
+    else if (status === 403) reason = 'email-unverified';
+    else if (status === 429) reason = 'rate-limited';
+    else if (status === 401 || status === 400) {
+      reason = request.nextUrl.searchParams.get('error') === 'access_denied'
+        ? 'cancelled'
+        : 'expired';
+    }
+    headers.set('Location', `/login?googleError=${reason}`);
+    return new Response(null, { status: 303, headers });
+  }
 
   const timeout = AbortSignal.timeout(10_000);
   try {
@@ -143,7 +157,7 @@ export async function relayAuth(request: NextRequest, action: string) {
     if (action === 'google/callback') {
       for (const key of ['code', 'state', 'error']) {
         const values = request.nextUrl.searchParams.getAll(key);
-        if (values.length > 1) return failure(400, 'Invalid OAuth callback');
+        if (values.length > 1) return googleFailure(400);
         if (values.length === 1) upstream.searchParams.set(key, values[0]);
       }
     }
@@ -159,6 +173,10 @@ export async function relayAuth(request: NextRequest, action: string) {
     const outgoing = privateHeaders();
     const retryAfter = response.headers.get('Retry-After');
     if (retryAfter) outgoing.set('Retry-After', retryAfter);
+    if (isGoogleFlow && (response.status < 300 || response.status >= 400)) {
+      await response.body?.cancel();
+      return googleFailure(response.status, outgoing);
+    }
     if (response.status >= 500) {
       await response.body?.cancel();
       return failure(response.status, 'Authentication is temporarily unavailable', outgoing);
@@ -186,7 +204,7 @@ export async function relayAuth(request: NextRequest, action: string) {
       await response.body?.cancel();
       const location = response.headers.get('Location');
       const safe = location && redirectLocation(action, location, origin);
-      if (!safe) return failure(502, 'Unexpected authentication redirect');
+      if (!safe) return isGoogleFlow ? googleFailure(502) : failure(502, 'Unexpected authentication redirect');
       outgoing.set('Location', safe);
       return new Response(null, { status: response.status, headers: outgoing });
     }
@@ -196,6 +214,7 @@ export async function relayAuth(request: NextRequest, action: string) {
     }
     return Response.json(await response.json(), { status: response.status, headers: outgoing });
   } catch {
+    if (isGoogleFlow) return googleFailure(timeout.aborted ? 504 : 502);
     return timeout.aborted
       ? failure(504, 'Authentication request timed out')
       : failure(502, 'Authentication is temporarily unavailable');
