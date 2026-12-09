@@ -1,13 +1,43 @@
 'use client';
 
+import { CircleAlert } from 'lucide-react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
-import type { FormEvent } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { Suspense, type FormEvent } from 'react';
 import { authApi } from '@/app/lib/auth-api';
 import { saveAuthFlow, useAuthFlow } from '@/app/lib/auth-flow';
 import { useAuthAction } from '@/app/lib/use-auth-action';
 import { AuthFrame } from '@/components/auth-frame';
 import { EmailField, Field } from '@/components/form-fields';
+
+const googleMessages = new Map([
+  ['expired', 'Google sign-in was invalid or expired. Start again with “Continue with Google”.'],
+  ['cancelled', 'Google sign-in was cancelled. You can try again or log in with your password.'],
+  ['account-exists', 'This email already has an account. Log in with your email and password.'],
+  ['email-unverified', 'Google could not verify this email for sign-in. Use your verified email and password.'],
+  ['rate-limited', 'Too many Google sign-in attempts. Wait a moment and try again.'],
+  ['unavailable', 'Google sign-in is temporarily unavailable. Try again or log in with your password.'],
+]);
+
+function LoginAlert({ message }: { message: string }) {
+  return (
+    <div className="login-alert" role="alert">
+      <CircleAlert size={20} aria-hidden="true" />
+      <div>
+        <p className="login-alert-message">{message}</p>
+        {message === 'Invalid email or password' && (
+          <p className="login-alert-hint">Check your details and try again.</p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function GoogleLoginAlert() {
+  const reason = useSearchParams().get('googleError');
+  const message = reason && googleMessages.get(reason);
+  return message ? <LoginAlert message={message} /> : null;
+}
 
 function GoogleIcon() {
   return (
@@ -81,15 +111,15 @@ export default function LoginPage() {
         <div className="forgot-link">
           <Link href="/forgot-password">Forgot password?</Link>
         </div>
+        {error ? <LoginAlert message={error} /> : !pending && (
+          <Suspense fallback={null}>
+            <GoogleLoginAlert />
+          </Suspense>
+        )}
         <button className="primary" disabled={pending}>
           {pending ? 'Please wait…' : 'Log in'}
         </button>
       </form>
-      {error && (
-        <p className="error" role="alert">
-          {error}
-        </p>
-      )}
       <div className="divider">or</div>
       <a className="google" href={authApi.googleUrl}>
         <GoogleIcon /> Continue with Google
