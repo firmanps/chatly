@@ -20,10 +20,16 @@ const policies = {
 };
 
 const take = `
+  local retryAfter = 0
   for i, key in ipairs(KEYS) do
     local count = tonumber(redis.call('GET', key) or '0')
-    if count >= tonumber(ARGV[i + 1]) then return 0 end
+    if count >= tonumber(ARGV[i + 1]) then
+      local ttl = redis.call('PTTL', key)
+      if ttl == -1 then ttl = tonumber(ARGV[1]) * 1000 end
+      retryAfter = math.max(retryAfter, math.max(1, math.ceil(ttl / 1000)))
+    end
   end
+  if retryAfter > 0 then return -retryAfter end
   for _, key in ipairs(KEYS) do
     if redis.call('INCR', key) == 1 then redis.call('EXPIRE', key, ARGV[1]) end
   end
@@ -77,7 +83,11 @@ export class AuthRateLimitService {
     }
     if (allowed !== 1) {
       throw new HttpException(
-        'Too many requests. Try again later.',
+        {
+          message: 'Too many requests. Try again later.',
+          retryAfter:
+            typeof allowed === 'number' && allowed < 0 ? -allowed : seconds,
+        },
         HttpStatus.TOO_MANY_REQUESTS,
       );
     }

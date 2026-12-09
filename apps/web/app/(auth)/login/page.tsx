@@ -1,6 +1,9 @@
 'use client';
 
-import { CircleAlert } from 'lucide-react';
+import { Alert } from '@/components/ui/alert';
+import { ErrorAlert } from '@/components/error-alert';
+import { Separator } from '@/components/ui/separator';
+import { Button } from '@/components/ui/button';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, type FormEvent } from 'react';
@@ -11,25 +14,42 @@ import { AuthFrame } from '@/components/auth-frame';
 import { EmailField, Field } from '@/components/form-fields';
 
 const googleMessages = new Map([
-  ['expired', 'Google sign-in was invalid or expired. Start again with “Continue with Google”.'],
-  ['cancelled', 'Google sign-in was cancelled. You can try again or log in with your password.'],
-  ['account-exists', 'This email already has an account. Log in with your email and password.'],
-  ['email-unverified', 'Google could not verify this email for sign-in. Use your verified email and password.'],
-  ['rate-limited', 'Too many Google sign-in attempts. Wait a moment and try again.'],
-  ['unavailable', 'Google sign-in is temporarily unavailable. Try again or log in with your password.'],
+  [
+    'expired',
+    'Google sign-in was invalid or expired. Start again with “Continue with Google”.',
+  ],
+  [
+    'cancelled',
+    'Google sign-in was cancelled. You can try again or log in with your password.',
+  ],
+  [
+    'account-exists',
+    'This email already has an account. Log in with your password, then link Google from Profile.',
+  ],
+  [
+    'email-unverified',
+    'Use a verified Google account. To link it, the Google email must match your Chatly email.',
+  ],
+  [
+    'rate-limited',
+    'Too many Google sign-in attempts. Wait a moment and try again.',
+  ],
+  [
+    'unavailable',
+    'Google sign-in is temporarily unavailable. Try again or log in with your password.',
+  ],
 ]);
 
 function LoginAlert({ message }: { message: string }) {
   return (
-    <div className="login-alert" role="alert">
-      <CircleAlert size={20} aria-hidden="true" />
-      <div>
-        <p className="login-alert-message">{message}</p>
-        {message === 'Invalid email or password' && (
-          <p className="login-alert-hint">Check your details and try again.</p>
-        )}
-      </div>
-    </div>
+    <ErrorAlert
+      message={message}
+      hint={
+        message === 'Invalid email or password'
+          ? 'Check your details and try again.'
+          : undefined
+      }
+    />
   );
 }
 
@@ -93,11 +113,11 @@ export default function LoginPage() {
       hideBack
     >
       {notice && (
-        <p className="code-hint" role="status">
+        <Alert className="code-hint" role="status">
           {notice}
-        </p>
+        </Alert>
       )}
-      <form className="stack" onSubmit={submit} aria-busy={pending}>
+      <form method="post" className="stack" onSubmit={submit} aria-busy={pending}>
         <EmailField />
         <Field
           label="Password"
@@ -111,19 +131,29 @@ export default function LoginPage() {
         <div className="forgot-link">
           <Link href="/forgot-password">Forgot password?</Link>
         </div>
-        {error ? <LoginAlert message={error} /> : !pending && (
-          <Suspense fallback={null}>
-            <GoogleLoginAlert />
-          </Suspense>
+        {error ? (
+          <LoginAlert message={error} />
+        ) : (
+          !pending && (
+            <Suspense fallback={null}>
+              <GoogleLoginAlert />
+            </Suspense>
+          )
         )}
-        <button className="primary" disabled={pending}>
+        <Button type="submit" className="primary" disabled={pending}>
           {pending ? 'Please wait…' : 'Log in'}
-        </button>
+        </Button>
       </form>
-      <div className="divider">or</div>
-      <a className="google" href={authApi.googleUrl}>
-        <GoogleIcon /> Continue with Google
-      </a>
+      <div className="my-5 flex items-center gap-3 text-sm text-muted-foreground">
+        <Separator className="flex-1" />
+        or
+        <Separator className="flex-1" />
+      </div>
+      <Button asChild variant="outline" className="google">
+        <a href={authApi.googleUrl}>
+          <GoogleIcon /> Continue with Google
+        </a>
+      </Button>
       <p className="auth-footer">
         New to Chatly? <Link href="/register">Create an account</Link>
       </p>

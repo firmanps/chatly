@@ -1,5 +1,9 @@
 'use client';
 
+import { Item } from '@/components/ui/item';
+import { ScreenScroll } from '@/components/screen-scroll';
+import { Input } from '@/components/ui/input';
+import { Button } from '@/components/ui/button';
 import { Search, UserRoundSearch, X } from 'lucide-react';
 import Link from 'next/link';
 import { useState } from 'react';
@@ -23,7 +27,7 @@ function SearchContent() {
         <BackLink />
         <div className="search-box">
           <Search size={16} />
-          <input
+          <Input
             autoFocus
             type="text"
             aria-label="Search by name or email"
@@ -32,17 +36,18 @@ function SearchContent() {
             onChange={(event) => setQuery(event.target.value)}
           />
           {query && (
-            <button
+            <Button
+              variant="ghost"
               type="button"
               aria-label="Clear"
               onClick={() => setQuery('')}
             >
               <X size={16} />
-            </button>
+            </Button>
           )}
         </div>
       </header>
-      <main className="scroll-area">
+      <ScreenScroll>
         {!term ? (
           <EmptyState icon={<UserRoundSearch size={36} />} title="Find people">
             Search by name or email to start a private conversation.
@@ -51,13 +56,15 @@ function SearchContent() {
           <ul>
             {matches.map((person) => (
               <li key={person.id}>
-                <Link className="person-row" href={`/chat/${person.id}`}>
-                  <Avatar name={person.name} online={person.online} />
-                  <div className="person-details">
-                    <strong>{person.name}</strong>
-                    <p>{person.email}</p>
-                  </div>
-                </Link>
+                <Item asChild className="person-row flex-nowrap">
+                  <Link href={`/chat/${person.id}`}>
+                    <Avatar name={person.name} online={person.online} />
+                    <div className="person-details">
+                      <strong>{person.name}</strong>
+                      <p>{person.email}</p>
+                    </div>
+                  </Link>
+                </Item>
               </li>
             ))}
           </ul>
@@ -66,7 +73,7 @@ function SearchContent() {
             No one matches “{query}”. Try another name or email.
           </EmptyState>
         )}
-      </main>
+      </ScreenScroll>
       <BottomNav />
     </>
   );

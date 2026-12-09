@@ -436,11 +436,21 @@ void describe('Registration and local login (e2e)', () => {
     });
     await reset(email, second.code).expect(400);
     const third = await resetCode(email);
-    await forgot(email.toUpperCase()).expect(429);
+    const requestLimit = await forgot(email.toUpperCase()).expect(429);
+    assert.match(requestLimit.headers['retry-after'], /^\d+$/);
+    assert.ok(
+      Number(requestLimit.headers['retry-after']) > 0 &&
+        Number(requestLimit.headers['retry-after']) <= 3600,
+    );
     await reset(email, third.code).expect(200);
     for (let attempt = 0; attempt < 2; attempt++)
       await reset(email, third.code).expect(400);
-    await reset(email, third.code).expect(429);
+    const attemptLimit = await reset(email, third.code).expect(429);
+    assert.match(attemptLimit.headers['retry-after'], /^\d+$/);
+    assert.ok(
+      Number(attemptLimit.headers['retry-after']) > 0 &&
+        Number(attemptLimit.headers['retry-after']) <= 3600,
+    );
   });
 
   void it('reports liveness and readiness without dependency details', async () => {
@@ -2930,6 +2940,13 @@ void describe('Registration and local login (e2e)', () => {
       0,
     );
     const localCookie = `accessToken=${access}`;
+    const googleStatus = () =>
+      request(server).get('/auth/google/status').set('Cookie', localCookie);
+    await request(server).get('/auth/google/status').expect(401);
+    await googleStatus().expect(200, {
+      success: true,
+      data: { linked: false, hasPassword: true },
+    });
     const startLink = (candidate: string, csrf: string) =>
       request(server)
         .post('/auth/google/link')
@@ -2959,6 +2976,11 @@ void describe('Registration and local login (e2e)', () => {
       `${localCookie}; googleFlow=${readCookie(linking, 'googleFlow').value}`,
     ).expect(302);
     assert.equal(readCookie(result, 'googleFlow').value, '');
+    assert.equal(result.headers.location, `${frontendOrigin}/profile`);
+    await googleStatus().expect(200, {
+      success: true,
+      data: { linked: true, hasPassword: true },
+    });
     const linked = await prisma.oAuthAccounts.findFirstOrThrow({
       where: { userId: id },
     });

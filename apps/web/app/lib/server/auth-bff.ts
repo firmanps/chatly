@@ -17,6 +17,8 @@ const routes = new Map<string, readonly string[]>([
   ['POST logout', [access]],
   ['POST logout-all', [access]],
   ['GET google', []],
+  ['GET google/status', [access]],
+  ['POST google/link', [access]],
   ['GET google/callback', [access, ...flow]],
 ]);
 
@@ -45,16 +47,16 @@ function configuredUrl(value: string | undefined) {
   return url;
 }
 
-async function readBody(request: Request) {
+async function readBody(request: Request, limit: number) {
   if (!request.body) return new Uint8Array(0);
   const reader = request.body.getReader();
-  const body = new Uint8Array(maxBody);
+  const body = new Uint8Array(limit);
   let size = 0;
   try {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) return body.slice(0, size);
-      if (size + value.length > maxBody) {
+      if (size + value.length > limit) {
         await reader.cancel();
         return null;
       }
@@ -90,11 +92,11 @@ function redirectLocation(action: string, location: string, origin: string) {
   if (
     action === 'google/callback' &&
     url.origin === origin &&
-    url.pathname === '/' &&
+    ['/', '/profile'].includes(url.pathname) &&
     !url.search &&
     !url.hash
   ) {
-    return '/';
+    return url.pathname;
   }
   return null;
 }
@@ -102,6 +104,21 @@ function redirectLocation(action: string, location: string, origin: string) {
 export async function relayAuth(request: NextRequest, action: string) {
   const cookieNames = routes.get(`${request.method} ${action}`);
   if (!cookieNames) return failure(404, 'Endpoint not found');
+  return relay(request, `/auth/${action}`, cookieNames, action);
+}
+
+export async function relayProfile(request: NextRequest, avatar = false) {
+  if (request.method !== 'PATCH') return failure(405, 'Method not allowed');
+  return relay(request, avatar ? '/users/me/avatar' : '/users/me', [access], undefined, avatar);
+}
+
+async function relay(
+  request: NextRequest,
+  path: string,
+  cookieNames: readonly string[],
+  action?: string,
+  avatar = false,
+) {
   const isGoogleFlow = action === 'google' || action === 'google/callback';
   function googleFailure(status: number, headers = privateHeaders()) {
     let reason = 'unavailable';
@@ -121,7 +138,7 @@ export async function relayAuth(request: NextRequest, action: string) {
   try {
     const origin = configuredUrl(process.env.APP_ORIGIN).origin;
     const upstream = configuredUrl(process.env.BACKEND_API_URL);
-    upstream.pathname = `${upstream.pathname.replace(/\/+$/, '')}/auth/${action}`;
+    upstream.pathname = `${upstream.pathname.replace(/\/+$/, '')}${path}`;
     const headers = new Headers({ Accept: 'application/json' });
     const cookies = cookieNames.flatMap((name) => {
       const value = request.cookies.get(name)?.value;
@@ -130,7 +147,7 @@ export async function relayAuth(request: NextRequest, action: string) {
     if (cookies.length) headers.set('Cookie', cookies.join('; '));
 
     let body: Uint8Array<ArrayBuffer> | undefined;
-    if (request.method === 'POST') {
+    if (request.method === 'POST' || request.method === 'PATCH') {
       if (
         request.headers.get('Origin') !== origin ||
         request.headers.get('X-CSRF-Protection') !== '1'
@@ -139,17 +156,19 @@ export async function relayAuth(request: NextRequest, action: string) {
       }
       headers.set('Origin', origin);
       headers.set('X-CSRF-Protection', '1');
-      if (Number(request.headers.get('Content-Length')) > maxBody) {
+      const limit = avatar ? 2 * 1024 * 1024 + maxBody : maxBody;
+      if (Number(request.headers.get('Content-Length')) > limit) {
         return failure(413, 'Request body too large');
       }
-      const bytes = await readBody(request);
+      const bytes = await readBody(request, limit);
       if (!bytes) return failure(413, 'Request body too large');
       if (bytes.length) {
         const contentType = request.headers.get('Content-Type');
-        if (contentType?.split(';')[0].trim().toLowerCase() !== 'application/json') {
-          return failure(415, 'Expected application/json');
+        const expectedType = avatar ? 'multipart/form-data' : 'application/json';
+        if (!contentType || contentType.split(';')[0].trim().toLowerCase() !== expectedType) {
+          return failure(415, `Expected ${expectedType}`);
         }
-        headers.set('Content-Type', 'application/json');
+        headers.set('Content-Type', contentType);
         body = bytes;
       }
     }
@@ -203,7 +222,7 @@ export async function relayAuth(request: NextRequest, action: string) {
     if (response.status >= 300 && response.status < 400) {
       await response.body?.cancel();
       const location = response.headers.get('Location');
-      const safe = location && redirectLocation(action, location, origin);
+      const safe = action && location && redirectLocation(action, location, origin);
       if (!safe) return isGoogleFlow ? googleFailure(502) : failure(502, 'Unexpected authentication redirect');
       outgoing.set('Location', safe);
       return new Response(null, { status: response.status, headers: outgoing });
@@ -212,7 +231,14 @@ export async function relayAuth(request: NextRequest, action: string) {
       await response.body?.cancel();
       return failure(502, 'Unexpected authentication response');
     }
-    return Response.json(await response.json(), { status: response.status, headers: outgoing });
+    const result = await response.json();
+    if (action === 'google/link' && response.ok) {
+      const url = result?.data?.authorizationUrl;
+      if (typeof url !== 'string' || !redirectLocation('google', url, origin)) {
+        return failure(502, 'Unexpected authentication redirect');
+      }
+    }
+    return Response.json(result, { status: response.status, headers: outgoing });
   } catch {
     if (isGoogleFlow) return googleFailure(timeout.aborted ? 504 : 502);
     return timeout.aborted

@@ -40,7 +40,7 @@ export class GoogleAuthController {
     private readonly auth: AuthService,
     private readonly cookies: AuthCookies,
     private readonly rateLimit: AuthRateLimitService,
-    config: ConfigService,
+    private readonly config: ConfigService,
   ) {
     const secure = config.get('NODE_ENV') === 'production';
     this.cookieName = secure ? '__Host-googleFlow' : 'googleFlow';
@@ -97,6 +97,18 @@ export class GoogleAuthController {
     return { success: true, data: { authorizationUrl: url } };
   }
 
+  @Get('status')
+  @UseGuards(AccessTokenGuard)
+  @ApiCookieAuth(ACCESS_COOKIE)
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ summary: 'Read the current account Google linking status' })
+  async status(@Req() request: Request & { user: AccessPrincipal }) {
+    return {
+      success: true,
+      data: await this.google.linkStatus(request.user.profile.id),
+    };
+  }
+
   @Get('callback')
   @Header('Cache-Control', 'no-store')
   @Header('Referrer-Policy', 'no-referrer')
@@ -126,8 +138,15 @@ export class GoogleAuthController {
       readAuthCookie(request, ACCESS_COOKIE),
     );
     response.clearCookie(this.cookieName, this.cookieOptions);
-    if (tokens) this.cookies.set(response, tokens);
-    response.redirect(this.destination);
+    if (tokens) {
+      this.cookies.set(response, tokens);
+      response.redirect(this.destination);
+      return;
+    }
+    const frontendUrl = this.config.get<string>('FRONTEND_URL');
+    response.redirect(
+      frontendUrl ? new URL('/profile', frontendUrl).href : '/profile',
+    );
   }
 
   private setFlowCookie(response: Response, browser: string) {

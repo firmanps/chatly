@@ -16,6 +16,21 @@ export class AuthError extends Error {
   }
 }
 
+function recoveryLimitMessage(path: string, retryAfter: unknown) {
+  const requestCode = path === '/forgot-password';
+  const reason = requestCode
+    ? 'You’ve requested too many reset codes.'
+    : 'You’ve tried to reset your password too many times.';
+  const seconds = Number(retryAfter);
+  if (!Number.isSafeInteger(seconds) || seconds <= 0) {
+    return `${reason} Please wait up to an hour before trying again.`;
+  }
+  const unit = seconds < 60 ? 'second' : 'minute';
+  const amount = seconds < 60 ? seconds : Math.ceil(seconds / 60);
+  const nextAction = requestCode ? 'request another code' : 'try again';
+  return `${reason} You can ${nextAction} in about ${amount} ${unit}${amount === 1 ? '' : 's'}.`;
+}
+
 async function request<T>(path: string, method: 'GET' | 'POST', body?: object): Promise<T> {
   let response;
   try {
@@ -38,6 +53,9 @@ async function request<T>(path: string, method: 'GET' | 'POST', body?: object): 
 
   const result = response.data;
   if (response.status >= 400 || result?.success !== true) {
+    if (response.status === 429 && (path === '/forgot-password' || path === '/reset-password')) {
+      throw new AuthError(429, recoveryLimitMessage(path, response.headers['retry-after']));
+    }
     const message = Array.isArray(result?.message) ? result.message.join(' ') : result?.message;
     throw new AuthError(
       response.status,
@@ -58,6 +76,7 @@ export const authApi = {
   reset: (email: string, code: string, newPassword: string) =>
     request('/reset-password', 'POST', { email, code, newPassword }),
   logout: () => request('/logout', 'POST'),
+  linkGoogle: (password: string) => request<{ authorizationUrl: string }>('/google/link', 'POST', { password }),
   googleUrl: '/api/auth/google',
 };
 

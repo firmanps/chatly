@@ -864,3 +864,4 @@ P0 release gate: dua user terautentikasi dapat menemukan satu sama lain, membuat
 ---
 
 **Checkpoint:** Backend Phase 8 sudah tersedia. Verifikasi staging dan Cloudinary development masih terbuka.
+- `GET /auth/google/status` mengembalikan `linked` dan `hasPassword` untuk sesi aktif. Penautan tetap memakai `POST /auth/google/link` dengan konfirmasi password lokal. Callback penautan yang sukses mengarah ke `/profile` pada origin frontend.

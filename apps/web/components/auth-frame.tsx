@@ -1,3 +1,5 @@
+import { Button } from '@/components/ui/button';
+import { ScreenScroll } from '@/components/screen-scroll';
 import { ArrowLeft } from 'lucide-react';
 import Link from 'next/link';
 import type { ReactNode } from 'react';
@@ -14,18 +16,24 @@ export function AuthFrame({
   hideBack?: boolean;
 }) {
   return (
-    <main className="auth">
+    <ScreenScroll className="auth">
       {hideBack ? (
         <div className="auth-spacer" />
       ) : (
-        <Link href="/login" className="icon-button auth-back" aria-label="Back">
-          <ArrowLeft size={20} />
-        </Link>
+        <Button asChild variant="ghost" size="icon">
+          <Link
+            href="/login"
+            className="icon-button auth-back"
+            aria-label="Back"
+          >
+            <ArrowLeft size={20} />
+          </Link>
+        </Button>
       )}
       <span className="brand-mark" aria-hidden="true" />
       <h1>{title}</h1>
       <p className="auth-subtitle">{subtitle}</p>
       <div className="auth-content">{children}</div>
-    </main>
+    </ScreenScroll>
   );
 }

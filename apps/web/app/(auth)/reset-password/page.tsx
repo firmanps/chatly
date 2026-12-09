@@ -1,5 +1,7 @@
 'use client';
 
+import { ErrorAlert } from '@/components/error-alert';
+import { Button } from '@/components/ui/button';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useState, type FormEvent } from 'react';
@@ -43,7 +45,7 @@ export default function ResetPasswordPage() {
       }
     >
       {recovery ? (
-        <form className="stack" onSubmit={submit} aria-busy={pending}>
+        <form method="post" className="stack" onSubmit={submit} aria-busy={pending}>
           <CodeInput value={code} onChange={setCode} />
           <Field
             label="New password"
@@ -65,9 +67,13 @@ export default function ResetPasswordPage() {
             required
           />
           <div className="auth-submit">
-            <button className="primary" disabled={pending || code.length !== 6}>
+            <Button
+              type="submit"
+              className="primary"
+              disabled={pending || code.length !== 6}
+            >
               {pending ? 'Please wait…' : 'Update password'}
-            </button>
+            </Button>
           </div>
         </form>
       ) : (
@@ -75,16 +81,12 @@ export default function ResetPasswordPage() {
           <p className="code-hint">
             Start a new password reset request in this tab to get a code.
           </p>
-          <Link className="primary" href="/forgot-password">
-            Start again
-          </Link>
+          <Button asChild className="primary">
+            <Link href="/forgot-password">Start again</Link>
+          </Button>
         </div>
       )}
-      {error && (
-        <p className="error" role="alert">
-          {error}
-        </p>
-      )}
+      {error && <ErrorAlert message={error} />}
     </AuthFrame>
   );
 }
