@@ -1,4 +1,12 @@
 import type { ReactNode } from 'react';
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from '@/components/ui/empty';
 
 export function EmptyState({
   icon,
@@ -12,11 +20,21 @@ export function EmptyState({
   action?: ReactNode;
 }) {
   return (
-    <div className="empty-state">
-      <span className="empty-icon">{icon}</span>
-      <h2>{title}</h2>
-      <p>{children}</p>
-      {action}
-    </div>
+    <Empty className="empty-state">
+      <EmptyHeader>
+        <EmptyMedia className="empty-icon" aria-hidden="true">
+          {icon}
+        </EmptyMedia>
+        <EmptyTitle
+          role="heading"
+          aria-level={2}
+          className="text-lg font-semibold"
+        >
+          {title}
+        </EmptyTitle>
+        <EmptyDescription>{children}</EmptyDescription>
+      </EmptyHeader>
+      {action && <EmptyContent>{action}</EmptyContent>}
+    </Empty>
   );
 }

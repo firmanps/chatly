@@ -1,5 +1,7 @@
 'use client';
 
+import { ErrorAlert } from '@/components/error-alert';
+import { Button } from '@/components/ui/button';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import type { FormEvent } from 'react';
@@ -33,7 +35,7 @@ export default function RegisterPage() {
 
   return (
     <AuthFrame title="Create account" subtitle="It only takes a minute.">
-      <form className="stack" onSubmit={submit} aria-busy={pending}>
+      <form method="post" className="stack" onSubmit={submit} aria-busy={pending}>
         <Field
           label="Name"
           name="name"
@@ -54,16 +56,12 @@ export default function RegisterPage() {
           required
         />
         <div className="auth-submit">
-          <button className="primary" disabled={pending}>
+          <Button type="submit" className="primary" disabled={pending}>
             {pending ? 'Please wait…' : 'Create account'}
-          </button>
+          </Button>
         </div>
       </form>
-      {error && (
-        <p className="error" role="alert">
-          {error}
-        </p>
-      )}
+      {error && <ErrorAlert message={error} />}
       <p className="auth-footer">
         Already have an account? <Link href="/login">Log in</Link>
       </p>

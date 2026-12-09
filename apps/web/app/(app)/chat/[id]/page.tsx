@@ -1,5 +1,9 @@
 'use client';
 
+import { ScreenScroll } from '@/components/screen-scroll';
+import { Badge } from '@/components/ui/badge';
+import { Textarea } from '@/components/ui/textarea';
+import { Button } from '@/components/ui/button';
 import { CheckCheck, SendHorizontal } from 'lucide-react';
 import Link from 'next/link';
 import { Suspense, use, useEffect, useRef, useState } from 'react';
@@ -44,10 +48,10 @@ function Conversation({ id }: { id: string }) {
           <p>{person.online ? 'online' : 'offline'}</p>
         </div>
       </header>
-      <main className="scroll-area wallpaper" aria-label="Conversation">
+      <ScreenScroll className="wallpaper" aria-label="Conversation">
         {thread.length ? (
           <div className="day-label">
-            <span>Today</span>
+            <Badge variant="secondary">Today</Badge>
           </div>
         ) : (
           <p className="conversation-hint">
@@ -65,7 +69,7 @@ function Conversation({ id }: { id: string }) {
           </div>
         ))}
         <div ref={end} />
-      </main>
+      </ScreenScroll>
       <form
         className="composer"
         onSubmit={(event) => {
@@ -73,7 +77,7 @@ function Conversation({ id }: { id: string }) {
           sendDraft();
         }}
       >
-        <textarea
+        <Textarea
           aria-label="Message"
           rows={1}
           placeholder="Message"
@@ -90,9 +94,14 @@ function Conversation({ id }: { id: string }) {
             }
           }}
         />
-        <button className="primary" aria-label="Send" disabled={!draft.trim()}>
+        <Button
+          type="submit"
+          className="primary"
+          aria-label="Send"
+          disabled={!draft.trim()}
+        >
           <SendHorizontal size={20} />
-        </button>
+        </Button>
       </form>
     </>
   );

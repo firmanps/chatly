@@ -33,6 +33,24 @@ export class GoogleAuthService {
     private readonly sessions: SessionService,
   ) {}
 
+  async linkStatus(userId: string) {
+    const user = await this.prisma.user.findUniqueOrThrow({
+      where: { id: userId },
+      select: {
+        password: true,
+        oauthAccounts: {
+          where: { provider: 'GOOGLE' },
+          select: { id: true },
+          take: 1,
+        },
+      },
+    });
+    return {
+      linked: user.oauthAccounts.length > 0,
+      hasPassword: Boolean(user.password),
+    };
+  }
+
   async start(link?: {
     userId: string;
     sessionId: string;

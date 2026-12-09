@@ -1,5 +1,8 @@
 'use client';
 
+import { Item } from '@/components/ui/item';
+import { Button } from '@/components/ui/button';
+import { ScreenScroll } from '@/components/screen-scroll';
 import { CheckCheck, MessageSquarePlus, Search } from 'lucide-react';
 import Link from 'next/link';
 import { demoPeople, timeLabel } from '@/app/lib/demo-data';
@@ -38,26 +41,32 @@ function ChatsContent() {
           </Link>
         </div>
       </header>
-      <main className="scroll-area chat-list">
+      <ScreenScroll className="chat-list">
         {threads.length ? (
           <ul>
             {threads.map(({ person, last }) => (
               <li key={person.id}>
-                <Link className="person-row" href={`/chat/${person.id}`}>
-                  <Avatar name={person.name} online={person.online} size={52} />
-                  <div className="thread-details">
-                    <div className="thread-title">
-                      <strong>{person.name}</strong>
-                      <time dateTime={last.sentAt}>
-                        {timeLabel(last.sentAt)}
-                      </time>
+                <Item asChild className="person-row flex-nowrap">
+                  <Link href={`/chat/${person.id}`}>
+                    <Avatar
+                      name={person.name}
+                      online={person.online}
+                      size={52}
+                    />
+                    <div className="thread-details">
+                      <div className="thread-title">
+                        <strong>{person.name}</strong>
+                        <time dateTime={last.sentAt}>
+                          {timeLabel(last.sentAt)}
+                        </time>
+                      </div>
+                      <p className="thread-preview">
+                        <CheckCheck size={16} />
+                        <span>{last.text}</span>
+                      </p>
                     </div>
-                    <p className="thread-preview">
-                      <CheckCheck size={16} />
-                      <span>{last.text}</span>
-                    </p>
-                  </div>
-                </Link>
+                  </Link>
+                </Item>
               </li>
             ))}
           </ul>
@@ -66,18 +75,20 @@ function ChatsContent() {
             icon={<MessageSquarePlus size={36} />}
             title="No conversations yet"
             action={
-              <Link className="primary empty-action" href="/search">
-                Start a chat
-              </Link>
+              <Button asChild className="primary empty-action">
+                <Link href="/search">Start a chat</Link>
+              </Button>
             }
           >
             Find someone by name or email and say hello.
           </EmptyState>
         )}
-      </main>
-      <Link className="new-chat" href="/search" aria-label="New conversation">
-        <MessageSquarePlus size={24} />
-      </Link>
+      </ScreenScroll>
+      <Button asChild className="new-chat">
+        <Link href="/search" aria-label="New conversation">
+          <MessageSquarePlus size={24} />
+        </Link>
+      </Button>
       <BottomNav />
     </>
   );

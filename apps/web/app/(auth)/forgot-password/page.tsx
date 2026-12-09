@@ -1,5 +1,7 @@
 'use client';
 
+import { ErrorAlert } from '@/components/error-alert';
+import { Button } from '@/components/ui/button';
 import { useRouter } from 'next/navigation';
 import type { FormEvent } from 'react';
 import { authApi } from '@/app/lib/auth-api';
@@ -27,19 +29,15 @@ export default function ForgotPasswordPage() {
       title="Forgot password?"
       subtitle="Enter your email and we'll send you a reset code."
     >
-      <form className="stack" onSubmit={submit} aria-busy={pending}>
+      <form method="post" className="stack" onSubmit={submit} aria-busy={pending}>
         <EmailField />
         <div className="auth-submit">
-          <button className="primary" disabled={pending}>
+          <Button type="submit" className="primary" disabled={pending}>
             {pending ? 'Please wait…' : 'Send reset code'}
-          </button>
+          </Button>
         </div>
       </form>
-      {error && (
-        <p className="error" role="alert">
-          {error}
-        </p>
-      )}
+      {error && <ErrorAlert message={error} />}
     </AuthFrame>
   );
 }

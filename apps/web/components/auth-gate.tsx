@@ -1,22 +1,32 @@
 'use client';
 
+import { Button } from '@/components/ui/button';
+import { Alert } from '@/components/ui/alert';
+import { ErrorAlert } from '@/components/error-alert';
 import { useRouter } from 'next/navigation';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   createContext,
   useContext,
   useEffect,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
 import { DemoProvider } from './demo-provider';
-import { AuthError, readSession, sessionEndedEvent, type AuthProfile } from '@/app/lib/auth-api';
+import {
+  AuthError,
+  readSession,
+  sessionEndedEvent,
+  type AuthProfile,
+} from '@/app/lib/auth-api';
 import { saveAuthFlow } from '@/app/lib/auth-flow';
 
 const AuthContext = createContext<{
   profile: AuthProfile | null;
   error: string;
   retry: () => void;
+  updateProfile: (update: Pick<AuthProfile, 'id' | 'name' | 'avatar'>) => void;
 } | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
@@ -25,6 +35,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [profile, setProfile] = useState<AuthProfile | null>(null);
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
+  const profileRevision = useRef(0);
 
   useEffect(() => {
     let active = true;
@@ -41,11 +52,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     function check() {
       if (!active) return;
+      const revision = profileRevision.current;
       void readSession().then(
         (result) => {
           if (!active) return;
           if (result) {
-            setProfile(result);
+            if (profileRevision.current === revision) setProfile(result);
             setError('');
           } else {
             endSession();
@@ -81,13 +93,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setAttempt((value) => value + 1);
   }
 
+  function updateProfile(update: Pick<AuthProfile, 'id' | 'name' | 'avatar'>) {
+    profileRevision.current++;
+    setProfile((current) =>
+      current?.id === update.id ? { ...current, ...update } : current,
+    );
+  }
+
   return (
-    <AuthContext.Provider value={{ profile, error, retry }}>
+    <AuthContext.Provider value={{ profile, error, retry, updateProfile }}>
       <DemoProvider key={profile?.id ?? 'anonymous'} account={profile}>
         {children}
       </DemoProvider>
     </AuthContext.Provider>
   );
+}
+
+export function useActiveProfile() {
+  const session = useContext(AuthContext);
+  if (!session?.profile)
+    throw new Error('An authenticated profile is required.');
+  return { profile: session.profile, updateProfile: session.updateProfile };
 }
 
 export function ProtectedPage({ children }: { children: ReactNode }) {
@@ -97,18 +123,16 @@ export function ProtectedPage({ children }: { children: ReactNode }) {
   if (session.error)
     return (
       <main className="empty-state">
-        <p className="error" role="alert">
-          {session.error}
-        </p>
-        <button className="primary empty-action" onClick={session.retry}>
+        <ErrorAlert message={session.error} />
+        <Button className="primary empty-action" onClick={session.retry}>
           Try again
-        </button>
+        </Button>
       </main>
     );
   if (!session.profile)
     return (
-      <main className="empty-state" role="status">
-        Checking your session…
+      <main className="empty-state">
+        <Alert role="status" className="w-auto">Checking your session…</Alert>
       </main>
     );
   return children;

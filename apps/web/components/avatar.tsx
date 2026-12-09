@@ -1,3 +1,12 @@
+'use client';
+
+import {
+  Avatar as AvatarRoot,
+  AvatarBadge,
+  AvatarFallback,
+  AvatarImage,
+} from '@/components/ui/avatar';
+
 export function Avatar({
   name,
   size = 48,
@@ -17,20 +26,16 @@ export function Avatar({
     .join('')
     .toUpperCase();
   return (
-    <div
-      className="avatar"
+    <AvatarRoot
+      className="after:pointer-events-none"
       style={{ width: size, height: size, fontSize: size * 0.36 }}
       aria-hidden="true"
     >
-      {photo ? (
-        <div
-          className="avatar-photo"
-          style={{ backgroundImage: `url("${photo}")` }}
-        />
-      ) : (
-        initials
-      )}
-      {online && <span className="online" />}
-    </div>
+      {photo && <AvatarImage className="absolute inset-0" src={photo} alt="" />}
+      <AvatarFallback className="bg-accent text-[length:inherit] font-semibold text-accent-foreground">
+        {initials}
+      </AvatarFallback>
+      {online && <AvatarBadge />}
+    </AvatarRoot>
   );
 }

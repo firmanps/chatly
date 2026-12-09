@@ -35,6 +35,18 @@ export class HttpExceptionFilter implements ExceptionFilter {
 
     let message: string | string[] = 'Internal server error';
 
+    if (
+      status === HttpStatus.TOO_MANY_REQUESTS &&
+      exceptionResponse &&
+      typeof exceptionResponse === 'object' &&
+      'retryAfter' in exceptionResponse &&
+      typeof exceptionResponse.retryAfter === 'number' &&
+      Number.isSafeInteger(exceptionResponse.retryAfter) &&
+      exceptionResponse.retryAfter > 0
+    ) {
+      response.setHeader('Retry-After', String(exceptionResponse.retryAfter));
+    }
+
     if (status < 500) {
       if (typeof exceptionResponse === 'string') {
         message = exceptionResponse;

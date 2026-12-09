@@ -1,5 +1,8 @@
 'use client';
 
+import { Alert } from '@/components/ui/alert';
+import { ErrorAlert } from '@/components/error-alert';
+import { Button } from '@/components/ui/button';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState, type FormEvent } from 'react';
@@ -71,46 +74,47 @@ export default function VerifyPage() {
       }
     >
       {verification ? (
-        <form
+        <form method="post"
           className="stack stack-wide"
           onSubmit={submit}
           aria-busy={pending}
         >
           <CodeInput value={code} onChange={setCode} />
-          <button className="primary" disabled={pending || code.length !== 6}>
+          <Button
+            type="submit"
+            className="primary"
+            disabled={pending || code.length !== 6}
+          >
             {pending ? 'Please wait…' : 'Verify'}
-          </button>
+          </Button>
         </form>
       ) : (
         <div className="stack">
           <p className="code-hint">
             Start a new registration in this tab to get a code.
           </p>
-          <Link className="primary" href="/register">
-            Start again
-          </Link>
+          <Button asChild className="primary">
+            <Link href="/register">Start again</Link>
+          </Button>
         </div>
       )}
-      {error && (
-        <p className="error" role="alert">
-          {error}
-        </p>
-      )}
+      {error && <ErrorAlert message={error} />}
       {notice && (
-        <p className="code-hint" role="status">
+        <Alert className="code-hint" role="status">
           {notice}
-        </p>
+        </Alert>
       )}
       {verification && (
         <p className="resend">
           Didn&apos;t get it?{' '}
-          <button
+          <Button
+            variant="ghost"
             className="text-button"
             disabled={pending || countdown > 0}
             onClick={resend}
           >
             {countdown > 0 ? `Resend in ${countdown}s` : 'Resend code'}
-          </button>
+          </Button>
         </p>
       )}
     </AuthFrame>

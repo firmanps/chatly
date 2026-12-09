@@ -148,6 +148,12 @@ Refresh: interceptor hanya untuk protected request yang gagal karena autentikasi
 | F-U04 | Public profile  | GET `/users/:id`; jangan mengekspos email privat                                                                     |
 | F-U05 | Avatar          | P2: upload field `file` melalui PATCH `/users/me/avatar`; 2 MiB maksimum, JPEG/PNG/WebP statis; preview dan progress |
 
+Di `/profile`, status email terverifikasi berasal dari `emailVerifiedAt` pada `/api/auth/me`. Reset password memakai kode email dan form inline. Setelah reset, NestJS mencabut semua sesi dan frontend membuat sesi baru dengan password yang baru dimasukkan agar pengguna tetap di profil. Jika login ulang gagal, pengguna masuk kembali melalui halaman login.
+
+Penautan Google memakai `GET /api/auth/google/status` untuk status akun dan `POST /api/auth/google/link` untuk konfirmasi password lokal. NestJS memeriksa sesi, password, dan email Google. Callback penautan yang sukses kembali ke `/profile`.
+
+Verifikasi lokal 9 Desember 2026 mencakup 6 tes kontrak BFF, smoke Chrome pada lebar 360 px dengan respons API mock, dan 3 E2E backend terarah pada PostgreSQL/Redis test untuk reset, avatar, dan penautan Google. Google, email, dan Cloudinary asli masih perlu diuji dengan akun dan layanan development.
+
 ## 7. Conversations (P0/P1)
 
 | ID    | Requirement        | Acceptance criteria                                                                                                                                          |
@@ -405,7 +411,7 @@ BFF lokal tidak meneruskan klaim IP dari browser. Konfigurasikan kredensial OAut
 
 ### FE Phase 2 — Profile, user search dan conversations
 
-- [ ] Profile dan update nama
+- [x] Profile, status email, update nama, reset password inline, dan penautan Google
 - [ ] Search user dengan pagination dan debounce
 - [ ] Create/open DIRECT, conversation list dan detail
 - [ ] Responsive chat shell, empty/loading/error states
@@ -433,7 +439,7 @@ BFF lokal tidak meneruskan klaim IP dari browser. Konfigurasikan kredensial OAut
 
 ### FE Phase 6 — Media and advanced features
 
-- [ ] Avatar upload
+- [x] Implementasi avatar upload pada profil
 - [ ] Private image attachment upload/read/retry
 - [ ] Message search, notification inbox
 - [ ] Cloudinary real smoke bersama backend (bila layanan development tersedia)

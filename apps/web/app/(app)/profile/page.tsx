@@ -1,46 +1,108 @@
 'use client';
 
-import {
-  Camera,
-  Lock,
-  LogOut,
-  Mail,
-  ShieldAlert,
-  ShieldCheck,
-} from 'lucide-react';
-import Link from 'next/link';
+import { ScreenScroll } from '@/components/screen-scroll';
+import { Card } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { Progress } from '@/components/ui/progress';
+import { ErrorAlert } from '@/components/error-alert';
+import { Button } from '@/components/ui/button';
+import { Camera, LogOut, Mail, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { useRouter } from 'next/navigation';
-import { useRef, useState } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { AuthError, logout } from '@/app/lib/auth-api';
-import { useDemo } from '@/components/demo-provider';
+import { profileApi } from '@/app/lib/profile-api';
+import { useAuthAction } from '@/app/lib/use-auth-action';
 import { Avatar } from '@/components/avatar';
-import { ProtectedPage } from '@/components/auth-gate';
+import { ProtectedPage, useActiveProfile } from '@/components/auth-gate';
 import { BottomNav } from '@/components/bottom-nav';
 import { Field } from '@/components/form-fields';
+import { toast } from 'sonner';
+import { AvatarCrop } from './avatar-crop';
+import { ProfileSecurity } from './profile-security';
+
+const imageTypes = ['image/jpeg', 'image/png', 'image/webp'];
+const maxAvatarBytes = 2 * 1024 * 1024;
+const avatarRequirements = 'Choose a JPEG, PNG, or WebP image up to 2 MiB.';
+
+function avatarUrl(value: string | null) {
+  if (!value) return undefined;
+  try {
+    const url = new URL(value);
+    if (
+      url.protocol === 'https:' &&
+      !url.username &&
+      !url.password &&
+      ['res.cloudinary.com', 'lh3.googleusercontent.com'].includes(url.hostname)
+    ) {
+      return url.href;
+    }
+  } catch {
+    return undefined;
+  }
+}
 
 function ProfileContent() {
   const router = useRouter();
-  const { profile, updateProfile } = useDemo();
-  const [name, setName] = useState(profile.name);
-  const [photo, setPhoto] = useState(profile.photo);
-  const [status, setStatus] = useState('');
-  const [loggingOut, setLoggingOut] = useState(false);
+  const { profile, updateProfile } = useActiveProfile();
+  const [draft, setDraft] = useState<string | null>(null);
+  const [preview, setPreview] = useState<string>();
+  const [selectedPhoto, setSelectedPhoto] = useState<File>();
+  const [progress, setProgress] = useState(0);
+  const action = useAuthAction();
+  const photoAction = useAuthAction();
+  const pending = action.pending || photoAction.pending;
   const file = useRef<HTMLInputElement>(null);
+  const photoButton = useRef<HTMLButtonElement>(null);
+  const name = draft ?? profile.name;
+  const verified = Boolean(profile.emailVerifiedAt);
+  const VerificationIcon = verified ? ShieldCheck : ShieldAlert;
 
-  async function signOut() {
-    setLoggingOut(true);
-    setStatus('');
-    try {
-      await logout();
-      router.replace('/login');
-    } catch (error) {
-      setStatus(
-        error instanceof AuthError
-          ? error.message
-          : 'Could not log out. Try again.',
-      );
-      setLoggingOut(false);
+  function saveName(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const nextName = name.trim();
+    if (!nextName || nextName === profile.name) return;
+    void action.run(async () => {
+      const update = await profileApi.updateName(nextName);
+      updateProfile(update);
+      setDraft(null);
+      toast.success('Display name updated.');
+    });
+  }
+
+  function selectPhoto(image?: File) {
+    if (!image || pending) return;
+    if (!imageTypes.includes(image.type) || image.size > maxAvatarBytes) {
+      photoAction.setError(avatarRequirements);
+      return;
     }
+    photoAction.setError('');
+    setSelectedPhoto(image);
+  }
+
+  function upload(image: File) {
+    setSelectedPhoto(undefined);
+    void photoAction.run(
+      async () => {
+        const url = URL.createObjectURL(image);
+        setPreview(url);
+        setProgress(0);
+        try {
+          updateProfile(await profileApi.uploadAvatar(image, setProgress));
+          toast.success('Profile photo updated.');
+        } finally {
+          setPreview(undefined);
+          URL.revokeObjectURL(url);
+        }
+      },
+      (error) => {
+        if (
+          error instanceof AuthError &&
+          (error.status === 413 || error.status === 415)
+        ) {
+          photoAction.setError(avatarRequirements);
+        }
+      },
+    );
   }
 
   return (
@@ -48,119 +110,118 @@ function ProfileContent() {
       <header className="profile-header">
         <h1>Profile</h1>
       </header>
-      <main className="scroll-area profile-content">
+      <ScreenScroll className="profile-content">
         <div className="profile-photo">
-          <button
-            className="photo-button"
+          <Button
+            variant="ghost"
+            type="button"
+            ref={photoButton}
+            className="relative size-auto rounded-full [&_svg:not([class*='size-'])]:size-4"
             aria-label="Change profile picture"
+            disabled={pending}
             onClick={() => file.current?.click()}
           >
             <Avatar
-              name={name.trim() || profile.name}
-              photo={photo}
+              name={profile.name}
+              photo={preview ?? avatarUrl(profile.avatar)}
               size={120}
             />
-            <span>
-              <Camera size={16} />
+            <span className="absolute right-1 bottom-1 z-10 grid size-10 place-items-center rounded-full border-4 border-white bg-primary text-primary-foreground">
+              <Camera size={16} aria-hidden="true" />
             </span>
-          </button>
-          <input
+          </Button>
+          <Input
             ref={file}
             hidden
             type="file"
-            accept="image/*"
+            accept={imageTypes.join(',')}
             onChange={(event) => {
-              const image = event.target.files?.[0];
-              if (!image || !image.type.startsWith('image/')) return;
-              const reader = new FileReader();
-              reader.onload = () => setPhoto(String(reader.result));
-              reader.readAsDataURL(image);
+              const image = event.currentTarget.files?.[0];
+              event.currentTarget.value = '';
+              selectPhoto(image);
             }}
           />
-          <p>Tap to change photo</p>
+          {preview && (
+            <>
+              <p className="profile-photo-progress">
+                {progress === 100
+                  ? 'Processing photo…'
+                  : `Uploading photo… ${progress}%`}
+              </p>
+              <Progress
+                value={progress}
+                aria-label="Avatar upload"
+                className="w-30"
+              />
+            </>
+          )}
+          {photoAction.error && <ErrorAlert message={photoAction.error} />}
         </div>
         <div className="profile-fields">
-          <form
-            onSubmit={(event) => {
-              event.preventDefault();
-              updateProfile({ name: name.trim(), photo });
-              setStatus('Profile preview updated.');
-            }}
-          >
+          <form onSubmit={saveName} aria-busy={action.pending}>
             <Field
               label="Display name"
-              maxLength={40}
+              maxLength={50}
               value={name}
-              onChange={(event) => setName(event.target.value)}
+              disabled={pending}
+              onChange={(event) => setDraft(event.target.value)}
               required
             />
             <div className="profile-email">
               <span>Email</span>
               <div>
-                <Mail size={16} />
+                <Mail size={16} aria-hidden="true" />
                 {profile.email}
               </div>
             </div>
-            <button
+            <Button
+              type="submit"
               className="primary"
-              disabled={
-                !name.trim() ||
-                (name.trim() === profile.name && photo === profile.photo)
-              }
+              disabled={pending || !name.trim() || name.trim() === profile.name}
             >
               Save changes
-            </button>
+            </Button>
           </form>
+          {action.error && <ErrorAlert message={action.error} />}
           <section className="account">
             <h2>Account</h2>
-            <div className="account-card account-row">
-              <span className="account-icon" data-verified={profile.verified}>
-                {profile.verified ? (
-                  <ShieldCheck size={16} />
-                ) : (
-                  <ShieldAlert size={16} />
-                )}
+            <Card className="account-card account-row flex-row shadow-none">
+              <span className="account-icon" data-verified={verified}>
+                <VerificationIcon size={16} aria-hidden="true" />
               </span>
               <div>
                 <strong>
-                  {profile.verified ? 'Email verified' : 'Email not verified'}
+                  {verified ? 'Email verified' : 'Email not verified'}
                 </strong>
                 <small>{profile.email}</small>
               </div>
-              {!profile.verified && (
-                <Link
-                  className="primary verify-action"
-                  href={`/verify?${new URLSearchParams({ email: profile.email })}`}
-                >
-                  Verify email
-                </Link>
-              )}
-            </div>
-            <Link className="account-card account-row" href="/forgot-password">
-              <span className="account-icon">
-                <Lock size={16} />
-              </span>
-              <div>
-                <strong>Reset password</strong>
-                <small>Request a verification code by email</small>
-              </div>
-            </Link>
+            </Card>
+            <ProfileSecurity profile={profile} disabled={pending} />
           </section>
-          {status && (
-            <p className="profile-status" role="status">
-              {status}
-            </p>
-          )}
-          <button
+          <Button
+            variant="ghost"
             type="button"
             className="logout w-full"
-            onClick={signOut}
-            disabled={loggingOut}
+            disabled={pending}
+            onClick={() =>
+              void action.run(async () => {
+                await logout();
+                router.replace('/login');
+              })
+            }
           >
-            <LogOut size={16} /> {loggingOut ? 'Logging out…' : 'Log out'}
-          </button>
+            <LogOut size={16} aria-hidden="true" /> Log out
+          </Button>
         </div>
-      </main>
+      </ScreenScroll>
+      {selectedPhoto && (
+        <AvatarCrop
+          file={selectedPhoto}
+          onCancel={() => setSelectedPhoto(undefined)}
+          onConfirm={upload}
+          onRestoreFocus={() => photoButton.current?.focus()}
+        />
+      )}
       <BottomNav />
     </>
   );
