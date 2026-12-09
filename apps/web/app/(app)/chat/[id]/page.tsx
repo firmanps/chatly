@@ -1,5 +1,6 @@
 'use client';
 
+import { AppPageSkeleton } from '@/components/page-skeleton';
 import { ScreenScroll } from '@/components/screen-scroll';
 import { Badge } from '@/components/ui/badge';
 import { Textarea } from '@/components/ui/textarea';
@@ -116,8 +117,8 @@ export default function ConversationPage(props: {
   params: Promise<{ id: string }>;
 }) {
   return (
-    <ProtectedPage>
-      <Suspense fallback={null}>
+    <ProtectedPage fallback={<AppPageSkeleton screen="conversation" />}>
+      <Suspense fallback={<AppPageSkeleton screen="conversation" />}>
         <ChatRoute {...props} />
       </Suspense>
     </ProtectedPage>

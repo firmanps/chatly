@@ -1,9 +1,15 @@
 import 'server-only';
-import type { NextRequest } from 'next/server';
+import { NextRequest } from 'next/server.js';
+import type { AuthProfile } from '../auth-api';
 
 const access = 'accessToken';
 const refresh = 'refreshToken';
 const flow = ['googleFlow', '__Host-googleFlow'];
+const googleLinkCookie = 'chatlyGoogleLink';
+
+function googleLinkMarker(maxAge: number, secure: boolean) {
+  return `${googleLinkCookie}=${maxAge ? '1' : ''}; Path=/api/auth/google; Max-Age=${maxAge}; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}`;
+}
 const maxBody = 16 * 1024;
 const routes = new Map<string, readonly string[]>([
   ['POST login', []],
@@ -92,11 +98,11 @@ function redirectLocation(action: string, location: string, origin: string) {
   if (
     action === 'google/callback' &&
     url.origin === origin &&
-    ['/', '/profile'].includes(url.pathname) &&
+    ['/', '/chats', '/profile'].includes(url.pathname) &&
     !url.search &&
     !url.hash
   ) {
-    return url.pathname;
+    return url.pathname === '/' ? '/chats' : url.pathname;
   }
   return null;
 }
@@ -105,6 +111,24 @@ export async function relayAuth(request: NextRequest, action: string) {
   const cookieNames = routes.get(`${request.method} ${action}`);
   if (!cookieNames) return failure(404, 'Endpoint not found');
   return relay(request, `/auth/${action}`, cookieNames, action);
+}
+
+export async function readServerProfile(accessToken: string): Promise<AuthProfile | null> {
+  try {
+    const origin = configuredUrl(process.env.APP_ORIGIN).origin;
+    const request = new NextRequest(new URL('/api/auth/me', origin), {
+      headers: { Cookie: `${access}=${encodeURIComponent(accessToken)}` },
+    });
+    const response = await relayAuth(request, 'me');
+    if (!response.ok) return null;
+    const result = await response.json();
+    return result?.success === true && typeof result.data?.id === 'string'
+      ? result.data
+      : null;
+  } catch {
+    // The browser can recover the session through the refresh endpoint.
+    return null;
+  }
 }
 
 export async function relayProfile(request: NextRequest, avatar = false) {
@@ -120,6 +144,7 @@ async function relay(
   avatar = false,
 ) {
   const isGoogleFlow = action === 'google' || action === 'google/callback';
+  const secure = new URL(request.url).protocol === 'https:';
   function googleFailure(status: number, headers = privateHeaders()) {
     let reason = 'unavailable';
     if (status === 409) reason = 'account-exists';
@@ -130,7 +155,16 @@ async function relay(
         ? 'cancelled'
         : 'expired';
     }
-    headers.set('Location', `/login?googleError=${reason}`);
+    const linking =
+      action === 'google/callback' &&
+      request.cookies.get(googleLinkCookie)?.value === '1';
+    if (action === 'google/callback') {
+      headers.append('Set-Cookie', googleLinkMarker(0, secure));
+    }
+    headers.set(
+      'Location',
+      linking ? `/profile?googleLinkError=${reason}` : `/login?googleError=${reason}`,
+    );
     return new Response(null, { status: 303, headers });
   }
 
@@ -224,6 +258,7 @@ async function relay(
       const location = response.headers.get('Location');
       const safe = action && location && redirectLocation(action, location, origin);
       if (!safe) return isGoogleFlow ? googleFailure(502) : failure(502, 'Unexpected authentication redirect');
+      if (isGoogleFlow) outgoing.append('Set-Cookie', googleLinkMarker(0, secure));
       outgoing.set('Location', safe);
       return new Response(null, { status: response.status, headers: outgoing });
     }
@@ -236,6 +271,9 @@ async function relay(
       const url = result?.data?.authorizationUrl;
       if (typeof url !== 'string' || !redirectLocation('google', url, origin)) {
         return failure(502, 'Unexpected authentication redirect');
+      }
+      if (result.success === true) {
+        outgoing.append('Set-Cookie', googleLinkMarker(900, secure));
       }
     }
     return Response.json(result, { status: response.status, headers: outgoing });

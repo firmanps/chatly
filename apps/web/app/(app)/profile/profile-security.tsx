@@ -11,8 +11,9 @@ import {
 import { Button } from '@/components/ui/button';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { KeyRound, Link2, Lock } from 'lucide-react';
-import { useRouter } from 'next/navigation';
-import { useState, type FormEvent } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { Suspense, useState, type FormEvent } from 'react';
+import { toast } from 'sonner';
 import { authApi, type AuthProfile } from '@/app/lib/auth-api';
 import { saveAuthFlow } from '@/app/lib/auth-flow';
 import { profileApi } from '@/app/lib/profile-api';
@@ -20,6 +21,21 @@ import { useAuthAction } from '@/app/lib/use-auth-action';
 import { CodeInput, Field } from '@/components/form-fields';
 
 type Panel = 'reset' | 'link';
+
+const linkingErrors = new Map([
+  ['cancelled', 'Google linking was cancelled. You can try again here.'],
+  ['expired', 'This Google linking request expired. Start again from your profile.'],
+  ['email-unverified', 'Use a verified Google account with the same email address as your Chatly account.'],
+  ['account-exists', 'This Google account is already linked to another account.'],
+  ['rate-limited', 'You’ve tried to link Google too many times. Wait a moment and try again.'],
+  ['unavailable', 'Google linking is temporarily unavailable. Please try again.'],
+]);
+
+function GoogleLinkError() {
+  const reason = useSearchParams().get('googleLinkError');
+  const message = reason && linkingErrors.get(reason);
+  return message ? <ErrorAlert message={message} /> : null;
+}
 
 export function ProfileSecurity({
   profile,
@@ -84,7 +100,7 @@ export function ProfileSecurity({
       setPanel(null);
       setCode('');
       setCodeSent(false);
-      setNotice('Password updated.');
+      toast.success('Password updated.');
     });
   }
 
@@ -193,6 +209,9 @@ export function ProfileSecurity({
         onOpenChange={() => open('link')}
         className="grid gap-3"
       >
+        <Suspense fallback={null}>
+          <GoogleLinkError />
+        </Suspense>
         <CollapsibleTrigger asChild>
           <Button
             variant="outline"

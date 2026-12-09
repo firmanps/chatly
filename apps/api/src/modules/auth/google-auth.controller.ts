@@ -45,7 +45,10 @@ export class GoogleAuthController {
     const secure = config.get('NODE_ENV') === 'production';
     this.cookieName = secure ? '__Host-googleFlow' : 'googleFlow';
     this.cookieOptions = { httpOnly: true, sameSite: 'lax', secure, path: '/' };
-    this.destination = config.get<string>('FRONTEND_URL') || '/auth/me';
+    const frontendUrl = config.get<string>('FRONTEND_URL');
+    this.destination = frontendUrl
+      ? new URL('/chats', frontendUrl).href
+      : '/auth/me';
   }
 
   @Get()
