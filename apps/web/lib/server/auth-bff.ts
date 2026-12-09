@@ -140,13 +140,13 @@ const conversationIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 export async function relayConversations(
   request: NextRequest,
-  resource: 'search' | 'list' | 'direct' | 'detail',
+  resource: 'search' | 'list' | 'direct' | 'detail' | 'state' | 'archivedUnread',
   id?: string,
 ) {
-  if (request.method !== (resource === 'direct' ? 'POST' : 'GET')) {
+  if (request.method !== (resource === 'direct' ? 'POST' : resource === 'state' ? 'PATCH' : 'GET')) {
     return failure(405, 'Method not allowed');
   }
-  if (resource === 'detail' && (!id || !conversationIdPattern.test(id))) {
+  if ((resource === 'detail' || resource === 'state') && (!id || !conversationIdPattern.test(id))) {
     return failure(400, 'Invalid conversation ID');
   }
 
@@ -155,10 +155,12 @@ export async function relayConversations(
     list: '/conversations',
     direct: '/conversations/direct',
     detail: `/conversations/${id}`,
+    state: `/conversations/${id}/state`,
+    archivedUnread: '/conversations/archived/unread-count',
   };
   const keys = resource === 'search'
     ? ['q', 'limit', 'cursor']
-    : resource === 'list' ? ['limit', 'cursor'] : [];
+    : resource === 'list' ? ['q', 'limit', 'cursor', 'archived'] : [];
   const query = new URLSearchParams();
   for (const key of keys) {
     const values = request.nextUrl.searchParams.getAll(key);
@@ -166,6 +168,37 @@ export async function relayConversations(
     if (values.length === 1) query.set(key, values[0]);
   }
   return relay(request, paths[resource], [access], undefined, false, query);
+}
+
+export async function relayMessages(request: NextRequest, id: string) {
+  if (!conversationIdPattern.test(id)) return failure(400, 'Invalid conversation ID');
+  if (request.method !== 'GET' && request.method !== 'POST') {
+    return failure(405, 'Method not allowed');
+  }
+  const query = new URLSearchParams();
+  if (request.method === 'GET') {
+    for (const key of ['before', 'afterSequence', 'limit']) {
+      const values = request.nextUrl.searchParams.getAll(key);
+      if (values.length > 1) return failure(400, 'Invalid query parameters');
+      if (values.length === 1) query.set(key, values[0]);
+    }
+    if (query.has('before') && query.has('afterSequence')) {
+      return failure(400, 'Choose only one message cursor');
+    }
+  }
+  return relay(request, `/conversations/${id}/messages`, [access], undefined, false, query);
+}
+
+export function relayMessageMutation(request: NextRequest, id: string, messageId: string, scope?: 'me') {
+  if (!conversationIdPattern.test(id) || !conversationIdPattern.test(messageId)) return failure(400, 'Invalid message path');
+  if (request.method !== 'DELETE' && (scope === 'me' || request.method !== 'PATCH')) return failure(405, 'Method not allowed');
+  return relay(request, `/conversations/${id}/messages/${messageId}${scope === 'me' ? '/me' : ''}`, [access]);
+}
+
+export function relayRead(request: NextRequest, id: string) {
+  if (!conversationIdPattern.test(id)) return failure(400, 'Invalid conversation ID');
+  if (request.method !== 'POST') return failure(405, 'Method not allowed');
+  return relay(request, `/conversations/${id}/read`, [access]);
 }
 
 async function relay(
@@ -215,7 +248,7 @@ async function relay(
     if (cookies.length) headers.set('Cookie', cookies.join('; '));
 
     let body: Uint8Array<ArrayBuffer> | undefined;
-    if (request.method === 'POST' || request.method === 'PATCH') {
+    if (request.method === 'POST' || request.method === 'PATCH' || request.method === 'DELETE') {
       if (
         request.headers.get('Origin') !== origin ||
         request.headers.get('X-CSRF-Protection') !== '1'
@@ -224,7 +257,9 @@ async function relay(
       }
       headers.set('Origin', origin);
       headers.set('X-CSRF-Protection', '1');
-      const limit = avatar ? 2 * 1024 * 1024 + maxBody : maxBody;
+      // A 4,000-character message may be larger on the JSON wire when escaped.
+      const limit = avatar ? 2 * 1024 * 1024 + maxBody :
+        path.includes('/messages') ? 32 * 1024 : maxBody;
       if (Number(request.headers.get('Content-Length')) > limit) {
         return failure(413, 'Request body too large');
       }

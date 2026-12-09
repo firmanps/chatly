@@ -345,6 +345,10 @@ void describe('Registration and local login (e2e)', () => {
     return { value: pair.slice(name.length + 1), attributes };
   }
 
+  function responseData<T>(response: request.Response): T {
+    return (response.body as { data: T }).data;
+  }
+
   async function newSession(email: string) {
     const response = await login(email).expect(200);
     return {
@@ -2068,6 +2072,338 @@ void describe('Registration and local login (e2e)', () => {
     }
   });
 
+  void it('hides a message only for its viewer across history, search, preview and unread counts', async () => {
+    const passwordHash = await argon2.hash(password);
+    const [sender, recipient, outsider] = await Promise.all(
+      ['Sender', 'Recipient', 'Outsider'].map((name) =>
+        prisma.user.create({
+          data: {
+            name,
+            email: newEmail(),
+            password: passwordHash,
+            emailVerifiedAt: new Date(),
+          },
+        }),
+      ),
+    );
+    const senderSession = await newSession(sender.email);
+    const recipientSession = await newSession(recipient.email);
+    const outsiderSession = await newSession(outsider.email);
+    const created = await createDirect(
+      senderSession.access,
+      recipient.id,
+    ).expect(201);
+    const {
+      data: { id },
+    } = created.body as { data: { id: string } };
+    const base = `/conversations/${id}`;
+    const text = 'account visibility fixture';
+    const sent = await sendMessage(
+      senderSession.access,
+      id,
+      randomUUID(),
+      text,
+    ).expect(201);
+    const {
+      data: { id: messageId },
+    } = sent.body as { data: { id: string } };
+    const hide = (access: string, csrf = '1') =>
+      request(server)
+        .delete(`${base}/messages/${messageId}/me`)
+        .set('Cookie', `accessToken=${access}`)
+        .set('X-CSRF-Protection', csrf);
+    const detail = (access: string) =>
+      request(server).get(base).set('Cookie', `accessToken=${access}`);
+    const search = (access: string) =>
+      request(server)
+        .get(`${base}/messages/search`)
+        .set('Cookie', `accessToken=${access}`)
+        .query({ q: 'visibility fixture' });
+    const searchChats = (access: string, q: string) =>
+      request(server)
+        .get('/conversations')
+        .set('Cookie', `accessToken=${access}`)
+        .query({ q });
+
+    assert.equal(
+      responseData<{ unreadCount: number }>(
+        await detail(recipientSession.access).expect(200),
+      ).unreadCount,
+      1,
+    );
+    assert.equal(
+      responseData<{ items: { id: string }[] }>(
+        await searchChats(recipientSession.access, 'sEnDeR').expect(200),
+      ).items[0]?.id,
+      id,
+    );
+    assert.equal(
+      responseData<{ items: { matchedMessage?: string }[] }>(
+        await searchChats(recipientSession.access, 'VISIBILITY').expect(200),
+      ).items[0]?.matchedMessage,
+      text,
+    );
+    assert.deepEqual(
+      responseData<{ items: unknown[] }>(
+        await searchChats(outsiderSession.access, 'visibility').expect(200),
+      ).items,
+      [],
+    );
+    assert.deepEqual(
+      responseData<{ items: unknown[] }>(
+        await searchChats(recipientSession.access, '%%').expect(200),
+      ).items,
+      [],
+    );
+    await hide(outsiderSession.access).expect(404);
+    await hide(recipientSession.access, '').expect(403);
+    await Promise.all([
+      hide(recipientSession.access).expect(200),
+      hide(recipientSession.access).expect(200),
+    ]);
+    assert.deepEqual(
+      responseData<{ items: unknown[] }>(
+        await readMessages(recipientSession.access, id).expect(200),
+      ).items,
+      [],
+    );
+    assert.deepEqual(
+      responseData<{ items: unknown[] }>(
+        await search(recipientSession.access).expect(200),
+      ).items,
+      [],
+    );
+    assert.deepEqual(
+      responseData<{ items: unknown[] }>(
+        await searchChats(recipientSession.access, 'visibility').expect(200),
+      ).items,
+      [],
+    );
+    const hiddenView = responseData<{
+      unreadCount: number;
+      lastMessage: unknown;
+    }>(await detail(recipientSession.access).expect(200));
+    assert.equal(hiddenView.unreadCount, 0);
+    assert.equal(hiddenView.lastMessage, null);
+
+    const catchUp = await request(server)
+      .get(`${base}/messages?afterSequence=0`)
+      .set('Cookie', `accessToken=${recipientSession.access}`)
+      .expect(200);
+    const catchUpData = responseData<{
+      items: unknown[];
+      hiddenIds: string[];
+      lastSequence: string;
+    }>(catchUp);
+    assert.deepEqual(catchUpData.items, []);
+    assert.deepEqual(catchUpData.hiddenIds, [messageId]);
+    assert.equal(catchUpData.lastSequence, '1');
+    assert.equal(
+      responseData<{ items: { content: string }[] }>(
+        await search(senderSession.access).expect(200),
+      ).items[0]?.content,
+      text,
+    );
+    assert.equal(
+      responseData<{ lastMessage: { id: string } }>(
+        await detail(senderSession.access).expect(200),
+      ).lastMessage.id,
+      messageId,
+    );
+    await sendMessage(
+      senderSession.access,
+      id,
+      randomUUID(),
+      'Newer unrelated message',
+    ).expect(201);
+    const oldMatch = responseData<{
+      items: {
+        matchedMessage?: string;
+        lastMessage: { content: string | null } | null;
+      }[];
+    }>(await searchChats(senderSession.access, 'visibility').expect(200))
+      .items[0];
+    assert.equal(oldMatch?.matchedMessage, text);
+    assert.equal(oldMatch?.lastMessage?.content, 'Newer unrelated message');
+    await request(server)
+      .delete(`${base}/messages/${messageId}`)
+      .set('Cookie', `accessToken=${senderSession.access}`)
+      .set('X-CSRF-Protection', '1')
+      .expect(200);
+    assert.deepEqual(
+      responseData<{ items: unknown[] }>(
+        await searchChats(senderSession.access, 'visibility').expect(200),
+      ).items,
+      [],
+    );
+  });
+
+  void it('archives and deletes a chat per account without removing the other participant history', async () => {
+    const sender = await verifiedAccount();
+    const recipient = await verifiedAccount();
+    const outsider = await verifiedAccount();
+    const senderSession = await newSession(sender.email);
+    const recipientSession = await newSession(recipient.email);
+    const outsiderSession = await newSession(outsider.email);
+    const created = await createDirect(
+      senderSession.access,
+      recipient.id,
+    ).expect(201);
+    const {
+      data: { id },
+    } = created.body as { data: { id: string } };
+    const before = 'Keep this earlier chat message';
+    await sendMessage(senderSession.access, id, randomUUID(), before).expect(
+      201,
+    );
+    await sendMessage(senderSession.access, id, randomUUID(), before).expect(
+      201,
+    );
+
+    const chats = (access: string, archived = false) =>
+      request(server)
+        .get('/conversations')
+        .set('Cookie', `accessToken=${access}`)
+        .query(archived ? { archived: '1' } : {});
+    const state = (access: string, action: string) =>
+      request(server)
+        .patch(`/conversations/${id}/state`)
+        .set('Cookie', `accessToken=${access}`)
+        .set('X-CSRF-Protection', '1')
+        .send({ action });
+    const history = async (access: string) =>
+      responseData<{ items: { content: string }[] }>(
+        await readMessages(access, id).expect(200),
+      ).items;
+    const archivedUnread = async (access: string) =>
+      responseData<{ count: number }>(
+        await request(server)
+          .get('/conversations/archived/unread-count')
+          .set('Cookie', `accessToken=${access}`)
+          .expect(200),
+      ).count;
+
+    await state(outsiderSession.access, 'archive').expect(404);
+    await state(outsiderSession.access, 'delete').expect(404);
+    assert.equal(await archivedUnread(recipientSession.access), 0);
+    await state(recipientSession.access, 'archive').expect(200);
+    assert.equal(await archivedUnread(recipientSession.access), 1);
+    assert.equal(await archivedUnread(senderSession.access), 0);
+    assert.deepEqual(
+      responseData<{ items: unknown[] }>(
+        await chats(recipientSession.access).expect(200),
+      ).items,
+      [],
+    );
+    assert.equal(
+      responseData<{ items: { id: string }[] }>(
+        await chats(recipientSession.access, true).expect(200),
+      ).items[0]?.id,
+      id,
+    );
+    assert.equal(
+      responseData<{ items: { id: string }[] }>(
+        await chats(senderSession.access).expect(200),
+      ).items[0]?.id,
+      id,
+    );
+    await request(server)
+      .post(`/conversations/${id}/read`)
+      .set('Cookie', `accessToken=${recipientSession.access}`)
+      .set('X-CSRF-Protection', '1')
+      .send({ sequence: '2' })
+      .expect(200);
+    assert.equal(await archivedUnread(recipientSession.access), 0);
+    await sendMessage(senderSession.access, id, randomUUID(), before).expect(
+      201,
+    );
+    assert.equal(await archivedUnread(recipientSession.access), 1);
+    await state(recipientSession.access, 'unarchive').expect(200);
+    assert.equal(await archivedUnread(recipientSession.access), 0);
+    assert.equal((await history(recipientSession.access))[0]?.content, before);
+
+    await state(recipientSession.access, 'delete').expect(200);
+    assert.deepEqual(
+      responseData<{ items: unknown[] }>(
+        await chats(recipientSession.access).expect(200),
+      ).items,
+      [],
+    );
+    assert.deepEqual(
+      responseData<{ items: unknown[] }>(
+        await chats(recipientSession.access, true).expect(200),
+      ).items,
+      [],
+    );
+    assert.deepEqual(await history(recipientSession.access), []);
+    assert.equal((await history(senderSession.access))[0]?.content, before);
+    const clearedSearch = await request(server)
+      .get('/conversations')
+      .set('Cookie', `accessToken=${recipientSession.access}`)
+      .query({ q: 'earlier chat' })
+      .expect(200);
+    assert.deepEqual(
+      responseData<{ items: unknown[] }>(clearedSearch).items,
+      [],
+    );
+
+    await sendMessage(
+      senderSession.access,
+      id,
+      randomUUID(),
+      'First message after deletion',
+    ).expect(201);
+    const returned = responseData<{
+      items: { id: string; unreadCount: number }[];
+    }>(await chats(recipientSession.access).expect(200)).items[0];
+    assert.equal(returned?.id, id);
+    assert.equal(returned?.unreadCount, 1);
+    assert.deepEqual(
+      (await history(recipientSession.access)).map(
+        ({ content }: { content: string }) => content,
+      ),
+      ['First message after deletion'],
+    );
+
+    await state(recipientSession.access, 'archive').expect(200);
+    const active = await createDirect(
+      recipientSession.access,
+      outsider.id,
+    ).expect(201);
+    const activeId = (active.body as { data: { id: string } }).data.id;
+    await sendMessage(
+      outsiderSession.access,
+      activeId,
+      randomUUID(),
+      'Another message after deletion',
+    ).expect(201);
+    const search = (onlyArchived = false) =>
+      request(server)
+        .get('/conversations')
+        .set('Cookie', `accessToken=${recipientSession.access}`)
+        .query({ q: 'after deletion', ...(onlyArchived && { archived: '1' }) });
+    const results = responseData<{
+      items: { id: string; archived?: boolean }[];
+    }>(await search().expect(200)).items;
+    assert.deepEqual(
+      new Set(results.map(({ id }) => id)),
+      new Set([id, activeId]),
+    );
+    assert.equal(results.find((entry) => entry.id === id)?.archived, true);
+    assert.deepEqual(
+      responseData<{ items: { id: string }[] }>(
+        await search(true).expect(200),
+      ).items.map(({ id: resultId }) => resultId),
+      [id],
+    );
+    assert.deepEqual(
+      responseData<{ items: { id: string }[] }>(
+        await chats(recipientSession.access).expect(200),
+      ).items.map(({ id: resultId }) => resultId),
+      [activeId],
+    );
+  });
+
   void it('scopes typing and presence to peers and keeps multi-device tracking active', async () => {
     const first = await verifiedAccount();
     const second = await verifiedAccount();
@@ -2108,7 +2444,8 @@ void describe('Registration and local login (e2e)', () => {
         false,
       );
 
-      for (const socket of [viewer, device1, device2]) {
+      // An authorized viewer on the chat list receives typing without joining the thread.
+      for (const socket of [device1, device2]) {
         assert.equal(
           (await chatAck(socket, 'conversation:join', room)).success,
           true,

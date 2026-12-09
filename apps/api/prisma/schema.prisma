@@ -26,6 +26,7 @@ model User {
   messages                Message[]
   avatarAsset             MediaAsset?          @relation(fields: [avatarAssetId], references: [id], onDelete: Restrict)
   notifications           Notification[]
+  hiddenMessages          HiddenMessage[]
 
   @@map("users")
 }
@@ -125,6 +126,8 @@ model ConversationMember {
   joinedAt            DateTime         @default(now()) @map("joined_at") @db.Timestamptz(3)
   leftAt              DateTime?        @map("left_at") @db.Timestamptz(3)
   joinedAfterSequence BigInt           @default(0) @map("joined_after_sequence")
+  clearedThroughSequence BigInt?       @map("cleared_through_sequence")
+  archived Boolean                     @default(false)
 
   conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Restrict)
   user         User         @relation(fields: [userId], references: [id], onDelete: Restrict)
@@ -155,10 +158,22 @@ model Message {
   replies       Message[]      @relation("MessageReplies")
   attachment    Attachment?
   notifications Notification[]
+  hiddenBy      HiddenMessage[]
 
   @@unique([conversationId, sequence], map: "messages_conversation_id_sequence_key")
   @@unique([conversationId, senderId, clientMessageId], map: "messages_conversation_id_sender_id_client_message_id_key")
   @@map("messages")
+}
+
+model HiddenMessage {
+  userId    String  @map("user_id") @db.Uuid
+  messageId String  @map("message_id") @db.Uuid
+  user      User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  message   Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@id([userId, messageId])
+  @@index([messageId])
+  @@map("hidden_messages")
 }
 
 model MediaAsset {

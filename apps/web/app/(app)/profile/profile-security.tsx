@@ -14,10 +14,10 @@ import { KeyRound, Link2, Lock } from 'lucide-react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useState, type FormEvent } from 'react';
 import { toast } from 'sonner';
-import { authApi, type AuthProfile } from '@/app/lib/auth-api';
-import { saveAuthFlow } from '@/app/lib/auth-flow';
-import { profileApi } from '@/app/lib/profile-api';
-import { useAuthAction } from '@/app/lib/use-auth-action';
+import { authApi, type AuthProfile } from '@/lib/auth-api';
+import { saveAuthFlow } from '@/lib/auth-flow';
+import { profileApi } from '@/lib/profile-api';
+import { useAuthAction } from '@/lib/use-auth-action';
 import { CodeInput, Field } from '@/components/form-fields';
 
 type Panel = 'reset' | 'link';

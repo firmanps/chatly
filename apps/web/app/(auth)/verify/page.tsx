@@ -6,9 +6,9 @@ import { Button } from '@/components/ui/button';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState, type FormEvent } from 'react';
-import { AuthError, authApi } from '@/app/lib/auth-api';
-import { otpResendDelay, saveAuthFlow, useAuthFlow } from '@/app/lib/auth-flow';
-import { useAuthAction } from '@/app/lib/use-auth-action';
+import { AuthError, authApi } from '@/lib/auth-api';
+import { otpResendDelay, saveAuthFlow, useAuthFlow } from '@/lib/auth-flow';
+import { useAuthAction } from '@/lib/use-auth-action';
 import { AuthFrame } from '@/components/auth-frame';
 import { CodeInput } from '@/components/form-fields';
 

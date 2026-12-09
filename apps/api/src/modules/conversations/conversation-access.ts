@@ -23,8 +23,21 @@ export async function requireActiveMember(
 ) {
   const member = await client.conversationMember.findUnique({
     where: { conversationId_userId: { conversationId, userId }, leftAt: null },
-    select: { id: true, joinedAfterSequence: true, role: true },
+    select: {
+      id: true,
+      joinedAfterSequence: true,
+      clearedThroughSequence: true,
+      role: true,
+    },
   });
   if (!member) throw new NotFoundException('Conversation not found');
-  return member;
+  const { joinedAfterSequence, clearedThroughSequence } = member;
+  return {
+    ...member,
+    visibleAfterSequence:
+      clearedThroughSequence != null &&
+      clearedThroughSequence > joinedAfterSequence
+        ? clearedThroughSequence
+        : joinedAfterSequence,
+  };
 }

@@ -5,6 +5,7 @@ import {
   Header,
   HttpStatus,
   Param,
+  Patch,
   ParseUUIDPipe,
   Post,
   Query,
@@ -36,6 +37,8 @@ import type { AccessPrincipal } from '../auth/services/session.service';
 import { ConversationsService } from './conversations.service';
 import { CreateDirectConversationDto } from './dto/create-direct-conversation.dto';
 import { ListConversationsDto } from './dto/list-conversations.dto';
+import { ConversationStateDto } from './dto/conversation-state.dto';
+import { MessageEventsService } from '../messages/message-events.service';
 
 type AuthenticatedRequest = Request & { user: AccessPrincipal };
 
@@ -49,7 +52,10 @@ const strictValidation = new ValidationPipe({
 @UseGuards(AccessTokenGuard)
 @ApiCookieAuth(ACCESS_COOKIE)
 export class ConversationsController {
-  constructor(private readonly conversations: ConversationsService) {}
+  constructor(
+    private readonly conversations: ConversationsService,
+    private readonly events: MessageEventsService,
+  ) {}
 
   @Post('direct')
   @UseGuards(SessionCsrfGuard)
@@ -99,7 +105,9 @@ export class ConversationsController {
   @Get()
   @UsePipes(strictValidation)
   @Header('Cache-Control', 'no-store')
-  @ApiOperation({ summary: 'List the authenticated user conversations' })
+  @ApiOperation({
+    summary: 'List or search the authenticated user conversations',
+  })
   @ApiQuery({
     name: 'limit',
     required: false,
@@ -109,6 +117,7 @@ export class ConversationsController {
     example: 20,
   })
   @ApiQuery({ name: 'cursor', required: false, maxLength: 512 })
+  @ApiQuery({ name: 'q', required: false, minLength: 2, maxLength: 100 })
   @ApiOkResponse({
     description:
       'Cursor-paginated conversations and public participant profiles',
@@ -120,8 +129,48 @@ export class ConversationsController {
     @Query() dto: ListConversationsDto,
   ) {
     return this.conversations
-      .listConversations(request.user.profile.id, dto.limit, dto.cursor)
+      .listConversations(
+        request.user.profile.id,
+        dto.limit,
+        dto.cursor,
+        dto.q,
+        dto.archived === '1',
+      )
       .then((data) => ({ success: true, data }));
+  }
+
+  @Patch(':id/state')
+  @UseGuards(SessionCsrfGuard)
+  @UsePipes(strictValidation)
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    summary:
+      'Archive, restore, or delete a conversation for the current account',
+  })
+  async updateState(
+    @Req() request: AuthenticatedRequest,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: ConversationStateDto,
+  ) {
+    const data = await this.conversations.updateState(
+      request.user.profile.id,
+      id,
+      dto.action,
+    );
+    this.events.publish({ name: 'conversation:state', data });
+    return { success: true, data };
+  }
+
+  @Get('archived/unread-count')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    summary: 'Count archived conversations with unread messages',
+  })
+  async archivedUnreadCount(@Req() request: AuthenticatedRequest) {
+    const data = await this.conversations.getArchivedUnreadCount(
+      request.user.profile.id,
+    );
+    return { success: true, data };
   }
 
   @Get(':id')

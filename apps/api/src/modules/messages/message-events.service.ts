@@ -9,6 +9,14 @@ export type MessageEvent =
   | {
       name: 'message:read';
       data: { conversationId: string; userId: string; sequence: string };
+    }
+  | {
+      name: 'message:hidden';
+      data: { conversationId: string; userId: string; messageId: string };
+    }
+  | {
+      name: 'conversation:state';
+      data: { conversationId: string; userId: string };
     };
 
 @Injectable()

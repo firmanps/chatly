@@ -145,6 +145,26 @@ export class MessagesController {
     return { success: true, data: result.message };
   }
 
+  @Delete(':messageId/me')
+  @UseGuards(SessionCsrfGuard)
+  @Header('Cache-Control', 'no-store')
+  @ApiHeader({ name: 'X-CSRF-Protection', required: true })
+  @ApiOperation({ summary: 'Hide a message for the authenticated account' })
+  async hideForMe(
+    @Req() request: AuthenticatedRequest,
+    @Param('conversationId', new ParseUUIDPipe()) conversationId: string,
+    @Param('messageId', new ParseUUIDPipe()) messageId: string,
+  ) {
+    const result = await this.messages.hideMessage(
+      conversationId,
+      request.user.profile.id,
+      messageId,
+    );
+    if (result.changed)
+      this.events.publish({ name: 'message:hidden', data: result.data });
+    return { success: true, data: result.data };
+  }
+
   @Delete(':messageId')
   @UseGuards(SessionCsrfGuard)
   @Header('Cache-Control', 'no-store')

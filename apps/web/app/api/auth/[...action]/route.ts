@@ -1,5 +1,5 @@
 import type { NextRequest } from 'next/server';
-import { relayAuth } from '@/app/lib/server/auth-bff';
+import { relayAuth } from '@/lib/server/auth-bff';
 
 type Context = { params: Promise<{ action: string[] }> };
 

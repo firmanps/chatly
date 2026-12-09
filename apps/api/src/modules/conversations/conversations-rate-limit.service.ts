@@ -37,6 +37,15 @@ export class ConversationsRateLimitService {
     );
   }
 
+  async checkSearch(userId: string) {
+    await this.rateLimit.consume(
+      [`conversations:search:${userId}`],
+      [90],
+      60,
+      'Conversation search temporarily unavailable',
+    );
+  }
+
   private key(dimension: string, value: string): string {
     const hash = createHmac('sha256', this.secret)
       .update(`conversations:create-direct:${dimension}:${value}`)

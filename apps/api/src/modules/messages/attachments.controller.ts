@@ -174,17 +174,15 @@ export class AttachmentsController {
   ) {
     return this.prisma.$transaction(async (transaction) => {
       await lockGroup(transaction, conversationId, 'read');
-      const { joinedAfterSequence } = await requireActiveMember(
-        transaction,
-        conversationId,
-        userId,
-      );
+      const { visibleAfterSequence: joinedAfterSequence } =
+        await requireActiveMember(transaction, conversationId, userId);
       const attachment = await transaction.attachment.findFirst({
         where: {
           id: attachmentId,
           message: {
             conversationId,
             deletedAt: null,
+            hiddenBy: { none: { userId } },
             sequence: { gt: joinedAfterSequence },
           },
           asset: { state: 'ACTIVE', restricted: true },

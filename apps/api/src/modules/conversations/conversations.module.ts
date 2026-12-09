@@ -6,9 +6,10 @@ import { ConversationsService } from './conversations.service';
 import { GroupsController } from './groups.controller';
 import { GroupsService } from './groups.service';
 import { GroupEventsService } from './group-events.service';
+import { MessagesModule } from '../messages/messages.module';
 
 @Module({
-  imports: [RedisModule],
+  imports: [RedisModule, MessagesModule],
   controllers: [ConversationsController, GroupsController],
   providers: [
     ConversationsRateLimitService,
