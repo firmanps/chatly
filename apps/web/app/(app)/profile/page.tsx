@@ -1,5 +1,6 @@
 'use client';
 
+import { AppPageSkeleton } from '@/components/page-skeleton';
 import { ScreenScroll } from '@/components/screen-scroll';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -7,7 +8,6 @@ import { Progress } from '@/components/ui/progress';
 import { ErrorAlert } from '@/components/error-alert';
 import { Button } from '@/components/ui/button';
 import { Camera, LogOut, Mail, ShieldAlert, ShieldCheck } from 'lucide-react';
-import { useRouter } from 'next/navigation';
 import { useRef, useState, type FormEvent } from 'react';
 import { AuthError, logout } from '@/app/lib/auth-api';
 import { profileApi } from '@/app/lib/profile-api';
@@ -42,7 +42,6 @@ function avatarUrl(value: string | null) {
 }
 
 function ProfileContent() {
-  const router = useRouter();
   const { profile, updateProfile } = useActiveProfile();
   const [draft, setDraft] = useState<string | null>(null);
   const [preview, setPreview] = useState<string>();
@@ -201,10 +200,7 @@ function ProfileContent() {
             className="logout w-full"
             disabled={pending}
             onClick={() =>
-              void action.run(async () => {
-                await logout();
-                router.replace('/login');
-              })
+              void action.run(logout)
             }
           >
             <LogOut size={16} aria-hidden="true" /> Log out
@@ -230,7 +226,7 @@ export default function ProfilePage() {
       <header className="profile-header">
         <h1>Profile</h1>
       </header>
-      <ProtectedPage>
+      <ProtectedPage fallback={<AppPageSkeleton screen="profile" showHeader={false} />}>
         <ProfileContent />
       </ProtectedPage>
     </>

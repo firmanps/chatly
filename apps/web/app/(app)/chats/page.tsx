@@ -1,5 +1,6 @@
 'use client';
 
+import { AppPageSkeleton } from '@/components/page-skeleton';
 import { Item } from '@/components/ui/item';
 import { Button } from '@/components/ui/button';
 import { ScreenScroll } from '@/components/screen-scroll';
@@ -96,7 +97,7 @@ function ChatsContent() {
 
 export default function ChatsPage() {
   return (
-    <ProtectedPage>
+    <ProtectedPage fallback={<AppPageSkeleton screen="chats" />}>
       <ChatsContent />
     </ProtectedPage>
   );

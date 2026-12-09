@@ -1,10 +1,23 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { relayAuth, relayProfile } from '../app/lib/server/auth-bff.ts';
+import { readServerProfile, relayAuth, relayProfile } from '../app/lib/server/auth-bff.ts';
 
 const origin = 'http://localhost:8080';
 process.env.APP_ORIGIN = origin;
 process.env.BACKEND_API_URL = 'http://127.0.0.1:4002';
+
+test('loads the initial profile only when the API accepts the access token', async (t) => {
+  const profile = { id: 'fixture', name: 'Test Profile', email: 'user@example.test', avatar: null, emailVerifiedAt: null };
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url.pathname, '/auth/me');
+    assert.equal(options.cache, 'no-store');
+    return options.headers.get('Cookie') === 'accessToken=valid'
+      ? Response.json({ success: true, data: profile })
+      : Response.json({ success: false }, { status: 401 });
+  });
+  assert.deepEqual(await readServerProfile('valid'), profile);
+  assert.equal(await readServerProfile('expired'), null);
+});
 
 function post(headers = {}, cookies = {}) {
   return Object.assign(new Request(origin, { method: 'POST', headers }), {

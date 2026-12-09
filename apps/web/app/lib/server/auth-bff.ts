@@ -1,5 +1,6 @@
 import 'server-only';
-import type { NextRequest } from 'next/server';
+import { NextRequest } from 'next/server.js';
+import type { AuthProfile } from '../auth-api';
 
 const access = 'accessToken';
 const refresh = 'refreshToken';
@@ -110,6 +111,24 @@ export async function relayAuth(request: NextRequest, action: string) {
   const cookieNames = routes.get(`${request.method} ${action}`);
   if (!cookieNames) return failure(404, 'Endpoint not found');
   return relay(request, `/auth/${action}`, cookieNames, action);
+}
+
+export async function readServerProfile(accessToken: string): Promise<AuthProfile | null> {
+  try {
+    const origin = configuredUrl(process.env.APP_ORIGIN).origin;
+    const request = new NextRequest(new URL('/api/auth/me', origin), {
+      headers: { Cookie: `${access}=${encodeURIComponent(accessToken)}` },
+    });
+    const response = await relayAuth(request, 'me');
+    if (!response.ok) return null;
+    const result = await response.json();
+    return result?.success === true && typeof result.data?.id === 'string'
+      ? result.data
+      : null;
+  } catch {
+    // The browser can recover the session through the refresh endpoint.
+    return null;
+  }
 }
 
 export async function relayProfile(request: NextRequest, avatar = false) {

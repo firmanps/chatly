@@ -36,7 +36,7 @@ export class HttpExceptionFilter implements ExceptionFilter {
     let message: string | string[] = 'Internal server error';
 
     if (
-      status === HttpStatus.TOO_MANY_REQUESTS &&
+      status === Number(HttpStatus.TOO_MANY_REQUESTS) &&
       exceptionResponse &&
       typeof exceptionResponse === 'object' &&
       'retryAfter' in exceptionResponse &&

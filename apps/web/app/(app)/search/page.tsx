@@ -1,5 +1,6 @@
 'use client';
 
+import { AppPageSkeleton } from '@/components/page-skeleton';
 import { Item } from '@/components/ui/item';
 import { ScreenScroll } from '@/components/screen-scroll';
 import { Input } from '@/components/ui/input';
@@ -81,7 +82,7 @@ function SearchContent() {
 
 export default function SearchPage() {
   return (
-    <ProtectedPage>
+    <ProtectedPage fallback={<AppPageSkeleton screen="search" />}>
       <SearchContent />
     </ProtectedPage>
   );

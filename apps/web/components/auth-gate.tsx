@@ -2,7 +2,6 @@
 
 import { Button } from '@/components/ui/button';
 import { ErrorAlert } from '@/components/error-alert';
-import { useRouter } from 'next/navigation';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   createContext,
@@ -28,10 +27,15 @@ const AuthContext = createContext<{
   updateProfile: (update: Pick<AuthProfile, 'id' | 'name' | 'avatar'>) => void;
 } | null>(null);
 
-export function AuthProvider({ children }: { children: ReactNode }) {
-  const router = useRouter();
+export function AuthProvider({
+  children,
+  initialProfile,
+}: {
+  children: ReactNode;
+  initialProfile: AuthProfile | null;
+}) {
   const queryClient = useQueryClient();
-  const [profile, setProfile] = useState<AuthProfile | null>(null);
+  const [profile, setProfile] = useState(initialProfile);
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
   const profileRevision = useRef(0);
@@ -44,7 +48,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setProfile(null);
       setError('');
       saveAuthFlow(null);
-      router.replace('/login');
+      window.location.replace('/login');
     }
     function onStorage(event: StorageEvent) {
       if (event.key === sessionEndedEvent && event.newValue) endSession();
@@ -78,7 +82,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     function onPageShow(event: PageTransitionEvent) {
       if (event.persisted) check();
     }
-    check();
+    if (!initialProfile || attempt > 0) check();
     document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('pageshow', onPageShow);
     window.addEventListener(sessionEndedEvent, endSession);
@@ -90,7 +94,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       window.removeEventListener(sessionEndedEvent, endSession);
       window.removeEventListener('storage', onStorage);
     };
-  }, [attempt, queryClient, router]);
+  }, [attempt, initialProfile, queryClient]);
 
   function retry() {
     setError('');
@@ -120,7 +124,13 @@ export function useActiveProfile() {
   return { profile: session.profile, updateProfile: session.updateProfile };
 }
 
-export function ProtectedPage({ children }: { children: ReactNode }) {
+export function ProtectedPage({
+  children,
+  fallback,
+}: {
+  children: ReactNode;
+  fallback: ReactNode;
+}) {
   const session = useContext(AuthContext);
   if (!session) throw new Error('AuthProvider is required.');
 
@@ -134,5 +144,5 @@ export function ProtectedPage({ children }: { children: ReactNode }) {
         </Button>
       </main>
     );
-  return null;
+  return fallback;
 }
