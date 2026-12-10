@@ -80,7 +80,7 @@ export const conversationKeys = {
 
 export const conversationApi = {
   search: (q: string, cursor: string | undefined, signal: AbortSignal) =>
-    unwrap(apiClient.get<Envelope<Page<PublicUser>>>('/users/search', {
+    unwrap(apiClient.get<Envelope<Page<PublicUser & { username: string }>>>('/users/search', {
       params: { q, limit: 20, cursor }, signal,
     })),
   list: (cursor: string | undefined, signal: AbortSignal, q?: string, archived = false) =>

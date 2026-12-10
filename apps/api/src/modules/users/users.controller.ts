@@ -67,14 +67,14 @@ export class UsersController {
     @Body() dto: UpdateProfileDto,
   ) {
     return this.users
-      .updateProfile(request.user.profile.id, dto.name)
+      .updateProfile(request.user.profile.id, dto)
       .then((data) => ({ success: true, data }));
   }
 
   @Get('search')
   @UsePipes(strictValidation)
   @Header('Cache-Control', 'no-store')
-  @ApiOperation({ summary: 'Search verified users by name' })
+  @ApiOperation({ summary: 'Search verified users by username prefix' })
   @ApiQuery({ name: 'q', required: true, minLength: 2, maxLength: 50 })
   @ApiQuery({
     name: 'limit',

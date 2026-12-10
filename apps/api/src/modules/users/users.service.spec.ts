@@ -14,7 +14,12 @@ jest.mock('./users-rate-limit.service', () => ({
 
 describe('UsersService', () => {
   let users: UsersService;
-  type UserSummary = { id: string; name: string; avatar: string | null };
+  type UserSummary = {
+    id: string;
+    name: string;
+    username: string;
+    avatar: string | null;
+  };
   const prisma = {
     user: {
       update: jest.fn<Promise<UserSummary>, [Prisma.UserUpdateArgs]>(),
@@ -43,18 +48,18 @@ describe('UsersService', () => {
     prisma.user.update.mockResolvedValue({
       id: '00000000-0000-4000-8000-000000000001',
       name: 'Updated',
+      username: 'updated',
       avatar: null,
     });
 
-    await users.updateProfile(
-      '00000000-0000-4000-8000-000000000001',
-      'Updated',
-    );
+    await users.updateProfile('00000000-0000-4000-8000-000000000001', {
+      name: 'Updated',
+    });
 
     expect(prisma.user.update).toHaveBeenCalledWith({
       where: { id: '00000000-0000-4000-8000-000000000001' },
       data: { name: 'Updated' },
-      select: { id: true, name: true, avatar: true },
+      select: { id: true, name: true, username: true, avatar: true },
     });
   });
 
@@ -63,11 +68,13 @@ describe('UsersService', () => {
       {
         id: '00000000-0000-4000-8000-000000000002',
         name: 'Andi',
+        username: 'andi',
         avatar: null,
       },
       {
         id: '00000000-0000-4000-8000-000000000003',
         name: 'Andini',
+        username: 'andini',
         avatar: null,
       },
     ]);
@@ -89,17 +96,18 @@ describe('UsersService', () => {
         where: {
           emailVerifiedAt: { not: null },
           id: { not: '00000000-0000-4000-8000-000000000001' },
-          name: { contains: 'andi', mode: 'insensitive' },
+          username: { startsWith: 'andi' },
         },
-        orderBy: [{ name: 'asc' }, { id: 'asc' }],
+        orderBy: { username: 'asc' },
         take: 2,
-        select: { id: true, name: true, avatar: true },
+        select: { id: true, name: true, username: true, avatar: true },
       }),
     );
     expect(result.items).toEqual([
       {
         id: '00000000-0000-4000-8000-000000000002',
         name: 'Andi',
+        username: 'andi',
         avatar: null,
       },
     ]);
@@ -120,13 +128,8 @@ describe('UsersService', () => {
     expect(prisma.user.findMany).not.toHaveBeenCalled();
   });
 
-  it('uses the cursor as an exclusive name and ID position', async () => {
-    const cursor = Buffer.from(
-      JSON.stringify({
-        name: 'Andi',
-        id: '00000000-0000-4000-8000-000000000002',
-      }),
-    ).toString('base64url');
+  it('uses the cursor as an exclusive username position', async () => {
+    const cursor = Buffer.from('andi').toString('base64url');
     prisma.user.findMany.mockResolvedValue([]);
 
     await users.search(
@@ -137,13 +140,10 @@ describe('UsersService', () => {
       undefined,
     );
 
-    expect(prisma.user.findMany.mock.calls[0][0].where?.OR).toEqual([
-      { name: { gt: 'Andi' } },
-      {
-        name: 'Andi',
-        id: { gt: '00000000-0000-4000-8000-000000000002' },
-      },
-    ]);
+    expect(prisma.user.findMany.mock.calls[0][0].where?.username).toEqual({
+      startsWith: 'andi',
+      gt: 'andi',
+    });
   });
 
   it('does not expose missing or unverified profiles', async () => {
@@ -157,7 +157,7 @@ describe('UsersService', () => {
         id: '00000000-0000-4000-8000-000000000002',
         emailVerifiedAt: { not: null },
       },
-      select: { id: true, name: true, avatar: true },
+      select: { id: true, name: true, username: true, avatar: true },
     });
   });
 });

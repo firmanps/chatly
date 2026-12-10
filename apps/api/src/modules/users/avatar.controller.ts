@@ -75,7 +75,7 @@ export class AvatarController {
       const profile = await transaction.user.update({
         where: { id: userId },
         data: { avatar: asset.url, avatarAssetId: asset.id },
-        select: { id: true, name: true, avatar: true },
+        select: { id: true, name: true, username: true, avatar: true },
       });
       if (user.avatarAssetId)
         await retireAsset(transaction, user.avatarAssetId);

@@ -5,6 +5,7 @@ import { saveAuthFlow } from './auth-flow';
 export interface AuthProfile {
   id: string;
   name: string;
+  username: string;
   email: string;
   avatar: string | null;
   emailVerifiedAt: string | null;
@@ -67,8 +68,8 @@ async function request<T>(path: string, method: 'GET' | 'POST', body?: object): 
 
 export const authApi = {
   login: (email: string, password: string) => request('/login', 'POST', { email, password }),
-  register: (name: string, email: string, password: string) =>
-    request<{ registrationId: string; email: string }>('/register', 'POST', { name, email, password }),
+  register: (name: string, username: string, email: string, password: string) =>
+    request<{ registrationId: string; email: string }>('/register', 'POST', { name, username, email, password }),
   verify: (registrationId: string, otp: string) =>
     request('/verify-email', 'POST', { registrationId, otp }),
   resend: (registrationId: string) => request('/resend-otp', 'POST', { registrationId }),

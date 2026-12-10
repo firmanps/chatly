@@ -13,7 +13,7 @@ import { AuthFrame } from '@/components/auth-frame';
 import { CodeInput } from '@/components/form-fields';
 
 function discardExpiredFlow(error: unknown) {
-  if (error instanceof AuthError && error.status === 410) saveAuthFlow(null);
+  if (error instanceof AuthError && [409, 410].includes(error.status)) saveAuthFlow(null);
 }
 
 export default function VerifyPage() {

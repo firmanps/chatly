@@ -21,8 +21,14 @@ describe('Users DTO validation', () => {
       data: '',
     } as const;
     await expect(
-      strictValidation.transform({ name: '  Budi  ' }, metadata),
-    ).resolves.toMatchObject({ name: 'Budi' });
+      strictValidation.transform(
+        { name: '  Budi  ', username: 'Budi_123' },
+        metadata,
+      ),
+    ).resolves.toMatchObject({ name: 'Budi', username: 'budi_123' });
+    await expect(
+      strictValidation.transform({ username: 'Budi 123' }, metadata),
+    ).rejects.toMatchObject({ status: 400 });
     await expect(
       strictValidation.transform({ name: '   ' }, metadata),
     ).rejects.toMatchObject({ status: 400 });
@@ -41,7 +47,7 @@ describe('Users DTO validation', () => {
       data: '',
     } as const;
     await expect(
-      strictValidation.transform({ q: '  andi ', limit: '25' }, metadata),
+      strictValidation.transform({ q: '  @AnDi ', limit: '25' }, metadata),
     ).resolves.toMatchObject({ q: 'andi', limit: 25 });
     await expect(
       strictValidation.transform({ q: 'a', limit: '51' }, metadata),

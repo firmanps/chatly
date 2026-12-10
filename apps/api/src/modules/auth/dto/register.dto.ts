@@ -4,9 +4,15 @@ import {
   IsEmail,
   IsNotEmpty,
   IsString,
+  Matches,
   MaxLength,
   MinLength,
 } from 'class-validator';
+import {
+  normalizeUsername,
+  usernameMessage,
+  usernamePattern,
+} from '../../../common/username';
 
 export class RegisterDto {
   @ApiProperty({ example: 'Budi Santoso' })
@@ -17,6 +23,12 @@ export class RegisterDto {
   @IsNotEmpty()
   @MaxLength(50)
   name: string;
+
+  @ApiProperty({ example: 'budi_santoso', minLength: 3, maxLength: 40 })
+  @Transform(({ value }: { value: unknown }) => normalizeUsername(value))
+  @IsString()
+  @Matches(usernamePattern, { message: usernameMessage })
+  username: string;
 
   @ApiProperty({ example: 'budi@gmail.com' })
   @IsEmail()

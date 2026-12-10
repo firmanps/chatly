@@ -4,6 +4,7 @@ import {
   IsInt,
   IsOptional,
   IsString,
+  Matches,
   Max,
   MaxLength,
   Min,
@@ -12,11 +13,16 @@ import {
 
 export class SearchUsersDto {
   @Transform(({ value }: { value: unknown }) =>
-    typeof value === 'string' ? value.trim() : value,
+    typeof value === 'string'
+      ? value.trim().replace(/^@/, '').toLowerCase()
+      : value,
   )
   @IsString()
   @MinLength(2)
-  @MaxLength(50)
+  @MaxLength(40)
+  @Matches(/^[a-z0-9_]+$/, {
+    message: 'Search by username using letters, numbers, or underscores',
+  })
   q: string;
 
   @ApiPropertyOptional({ default: 20, minimum: 1, maximum: 50 })

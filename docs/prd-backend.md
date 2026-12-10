@@ -258,9 +258,9 @@ Gunakan `lastReadSequence` per member sebagai sumber read receipt dan unread cou
 | ID   | Requirement     | Acceptance criteria                                                                                                                                        |
 | ---- | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | U-01 | Current profile | User terautentikasi dapat melihat profil sendiri lewat endpoint existing `/auth/me` atau `/users/me` jika memang dibutuhkan; tidak ada secret/hash         |
-| U-02 | Update profile  | PATCH mengubah nama sendiri, validasi nonblank dan panjang mengikuti schema; tidak dapat mengubah email, role, password atau ID melalui endpoint ini       |
-| U-03 | Search users    | Pencarian nama case-insensitive, minimal 2 karakter, hasil paginated, hanya profil yang dapat ditemukan; exclude current user dan akun yang tidak eligible |
-| U-04 | Public profile  | Detail user berisi `id`, `name`, `avatar` dan field publik yang disepakati; email tidak diekspos secara default                                            |
+| U-02 | Update profile  | PATCH mengubah display name, username, atau keduanya. Konflik username mengembalikan 409. |
+| U-03 | Search users    | Prefix username saja, case-insensitive, minimal 2 karakter, cursor pagination, mengecualikan akun sendiri dan akun belum terverifikasi. |
+| U-04 | Public profile  | Detail user berisi `id`, `name`, `username`, dan `avatar`. |
 | U-05 | Update avatar   | P2; upload terautentikasi, tipe dan ukuran tervalidasi, simpan object key/URL; tidak menerima URL arbitrary untuk server-side fetch                        |
 
 Untuk P0, hanya tampilkan user yang telah terverifikasi dan berhak menggunakan aplikasi sesuai aturan auth aktual. Jika pencarian nanti perlu berdasarkan email, putuskan aturan privasi dan hindari enumeration; tidak termasuk default MVP. Query menggunakan Prisma dengan parameter, tidak merangkai SQL dari input. Awali dengan index/strategi pencarian sederhana; optimasi trigram/full-text setelah pengukuran.
@@ -399,7 +399,7 @@ History dibaca melalui `GET /conversations/:id/messages?limit=30&before=<sequenc
 - Message history: sort `sequence DESC`, cursor exclusive `sequence < before`, fetch `limit + 1`, return `items`, `nextCursor`, `hasMore`; tanpa cursor ambil pesan terbaru.
 - Catch-up: sort `sequence ASC`, filter `sequence > afterSequence`, lanjutkan dengan `nextCursor` hingga habis. `before` dan `afterSequence` tidak boleh digunakan bersamaan. Semua sequence scoped ke conversation; parse string integer secara aman.
 - Conversation list: sort `lastMessageAt DESC NULLS LAST`, `createdAt DESC`, `id DESC`; cursor opaque membawa tuple yang sesuai. Karena aktivitas conversation dapat berubah selama pagination, deduplikasi ID dan refetch daftar terbaru saat resync. Gunakan query/index yang cocok dengan ordering aktual.
-- User search: cursor stabil berdasarkan urutan nama dan ID atau ID saja jika desain awal memilih urutan tersebut; konsisten pada seluruh halaman.
+- User search: cursor eksklusif menggunakan username unik, dengan sorting username ASC.
 - Jangan mengembalikan daftar pesan tak terbatas atau memakai offset untuk histori chat yang terus bertambah.
 
 ### 7.4 Error handling
@@ -669,7 +669,7 @@ Target numerik merupakan asumsi awal yang perlu disetujui dan diukur. Catat konf
 - [x] Inspect Prisma User dan endpoint `/auth/me` existing
 - [x] Buat UsersModule, UsersService, UsersController
 - [x] Reuse AccessTokenGuard dan identitas `request.user.profile.id` existing (current-user decorator tidak tersedia)
-- [x] Buat UpdateProfileDto, SearchUsersDto dan public select yang hanya mengekspos `id`, `name`, `avatar`
+- [x] Buat UpdateProfileDto, SearchUsersDto dan public select yang mengekspos `id`, `name`, `username`, `avatar`
 - [x] PATCH `/users/me` dengan CSRF guard dan hanya mengubah nama
 - [x] GET `/users/search` dengan pencarian case-insensitive dan cursor pagination
 - [x] GET `/users/:id` untuk profil publik terverifikasi
@@ -677,6 +677,12 @@ Target numerik merupakan asumsi awal yang perlu disetujui dan diukur. Catat konf
 - [x] Perbarui dokumentasi Swagger dan checklist berdasarkan hasil aktual
 
 Implementasi Users Module memakai limit pencarian Redis awal 30 request/user dan 120 request/IP per 60 detik. Redis key memakai HMAC agar identitas tidak tersimpan langsung sebagai bagian key. Schema User belum memiliki status akun; eligibility saat ini dibatasi pada `emailVerifiedAt IS NOT NULL`. Unit test memeriksa validasi DTO, query/select privat, dan rate limit. Users E2E pada `apps/api/test/registration.e2e-spec.ts` dijalankan bersama regression API pada PostgreSQL dan Redis uji terisolasi; seluruh 26 tes lulus.
+
+Migrasi `20261210120500_user_username` mengisi akun lama dengan `user_` diikuti UUID akun tanpa tanda hubung, kemudian menerapkan NOT NULL, format lowercase, dan UNIQUE. Login Google untuk akun baru membuat username acak dengan format yang sama. Login Google berikutnya mempertahankan username yang sudah tersimpan. OTP membawa username pilihan hingga akun dibuat. PostgreSQL menentukan pemenang jika beberapa permintaan memakai username yang sama, dan API mengembalikan 409 untuk konflik.
+
+Pencarian memakai Prisma `startsWith` terhadap username yang dinormalisasi dan indeks PostgreSQL `varchar_pattern_ops`. Garis bawah dicocokkan sebagai karakter literal. Redis tetap digunakan untuk rate limiting.
+
+**Verifikasi username, 10 Desember 2026.** ESLint pada file backend yang diubah, typecheck, build, dan 9 unit test Users lulus. Suite E2E PostgreSQL/Redis terisolasi lulus 41/41. Skenario mencakup registrasi dan OTP, konflik username, prefix literal dan cursor, privasi hasil, pembaruan profil, login Google dengan provider simulasi, pemulihan sesi, serta pesan Socket.IO. Migrasi pada database development lokal mengisi username unik pada 3 akun lama; pengecekan sebelum dan sesudah menunjukkan ID, nama, dan email tetap sama.
 
 ### Phase 3 — Conversation schema & service (P0)
 
