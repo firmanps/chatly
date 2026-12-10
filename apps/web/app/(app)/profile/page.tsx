@@ -19,7 +19,7 @@ import { ProtectedPage, useActiveProfile } from '@/components/auth-gate';
 import { BottomNav } from '@/components/bottom-nav';
 import { Field } from '@/components/form-fields';
 import { toast } from 'sonner';
-import { AvatarCrop } from './avatar-crop';
+import { AvatarCrop } from '@/components/avatar-crop';
 import { ProfileSecurity } from './profile-security';
 
 const imageTypes = ['image/jpeg', 'image/png', 'image/webp'];

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
 import { asTextPayload, mergeMessages, mergeReadPointer } from '../lib/chat-messages.ts';
-import { relayMessageMutation, relayMessages, relayRead } from '../lib/server/auth-bff.ts';
+import { relayAttachment, relayMessageMutation, relayMessages, relayRead, relaySharedContent } from '../lib/server/auth-bff.ts';
 import { createDevGateway } from '../scripts/dev-gateway.mjs';
 
 const origin = 'http://localhost:8080';
@@ -10,6 +10,37 @@ const id = '4b24804e-63e4-46f2-aaa0-e8afdeabe665';
 const timestamp = '2026-12-09T09:00:00.000Z';
 process.env.APP_ORIGIN = origin;
 process.env.BACKEND_API_URL = 'http://127.0.0.1:4002';
+
+test('shared content and private photos use the authenticated same-origin BFF', async (t) => {
+  const makeRequest = (query = '') => {
+    const nextUrl = new URL(`/api/shared?${query}`, origin);
+    return Object.assign(new Request(nextUrl), {
+      nextUrl, cookies: { get: () => ({ value: 'fixture' }) },
+    });
+  };
+  let contentType = 'image/webp';
+  const upstream = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(options.headers.get('Cookie'), 'accessToken=fixture');
+    assert.equal(options.cache, 'no-store');
+    if (url.pathname.endsWith('/shared')) {
+      assert.deepEqual(Object.fromEntries(url.searchParams), { kind: 'photos', before: '12' });
+      return Response.json({ success: true, data: { items: [] } });
+    }
+    assert.equal(url.pathname, `/conversations/${id}/attachments/${id}`);
+    return new Response('fixture', { headers: { 'Content-Type': contentType } });
+  });
+  assert.equal((await relaySharedContent(makeRequest('kind=photos&kind=links'), id)).status, 400);
+  assert.equal((await relayAttachment(makeRequest(), id, '../outside')).status, 400);
+  assert.equal(upstream.mock.callCount(), 0);
+  assert.equal((await relaySharedContent(makeRequest('kind=photos&before=12&ignored=1'), id)).status, 200);
+  const photo = await relayAttachment(makeRequest(), id, id);
+  assert.equal(photo.headers.get('Content-Type'), 'image/webp');
+  assert.equal(photo.headers.get('Cache-Control'), 'private, no-store');
+  assert.equal(photo.headers.get('Cross-Origin-Resource-Policy'), 'same-origin');
+  assert.equal(await photo.text(), 'fixture');
+  contentType = 'image/svg+xml';
+  assert.equal((await relayAttachment(makeRequest(), id, id)).status, 502);
+});
 
 test('history uses exclusive cursors and the text fallback preserves its UUID', async (t) => {
   const text = asTextPayload(' hello ');

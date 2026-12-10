@@ -1448,6 +1448,70 @@ void describe('Registration and local login (e2e)', () => {
       .send({ name: 'Private media', memberIds: [member.id] })
       .expect(201);
     const { id } = (group.body as { data: { id: string } }).data;
+    const groupAvatar = (access: string, file = image) =>
+      request(server)
+        .patch(`/conversations/${id}/avatar`)
+        .set(headers(access))
+        .attach('file', file, {
+          filename: 'group.png',
+          contentType: 'image/png',
+        });
+    await groupAvatar(memberSession.access).expect(403);
+    await groupAvatar(outsiderSession.access).expect(404);
+    await groupAvatar(ownerSession.access, Buffer.from('not an image')).expect(
+      415,
+    );
+    await groupAvatar(
+      ownerSession.access,
+      Buffer.alloc(2 * 1024 * 1024 + 1),
+    ).expect(413);
+    const groupSocket = await connectChat(memberSession.access);
+    try {
+      const update = nextChatEvent<{ conversationId: string }>(
+        groupSocket,
+        'group:updated',
+      );
+      await groupAvatar(ownerSession.access).expect(200);
+      assert.deepEqual(await update, { conversationId: id });
+    } finally {
+      groupSocket.disconnect();
+    }
+    const firstGroupAvatar = await prisma.conversation.findUniqueOrThrow({
+      where: { id },
+      select: { avatar: true, avatarAssetId: true },
+    });
+    assert.ok(firstGroupAvatar.avatarAssetId);
+    const firstGroupAssetId = firstGroupAvatar.avatarAssetId;
+    const firstGroupAsset = await prisma.mediaAsset.findUniqueOrThrow({
+      where: { id: firstGroupAssetId },
+    });
+    assert.equal(
+      firstGroupAvatar.avatar,
+      `https://images.example.test/${firstGroupAsset.publicId}.webp`,
+    );
+    const groupAvatarResponse = await groupAvatar(ownerSession.access).expect(
+      200,
+    );
+    assert.notEqual(
+      (groupAvatarResponse.body as { data: { avatar: string } }).data.avatar,
+      firstGroupAvatar.avatar,
+    );
+    assert.equal(
+      (
+        await prisma.mediaAsset.findUniqueOrThrow({
+          where: { id: firstGroupAssetId },
+        })
+      ).state,
+      'DELETING',
+    );
+    const memberGroup = await request(server)
+      .get(`/conversations/${id}`)
+      .set(headers(memberSession.access))
+      .expect(200);
+    assert.equal(
+      (memberGroup.body as { data: { avatar: string } }).data.avatar,
+      (groupAvatarResponse.body as { data: { avatar: string } }).data.avatar,
+    );
     const clientMessageId = randomUUID();
     const upload = (access: string, file = image) =>
       request(server)
@@ -1498,6 +1562,108 @@ void describe('Registration and local login (e2e)', () => {
       .set(headers(memberSession.access))
       .expect('Content-Type', /image\/webp/)
       .expect(200);
+    const shared = async (
+      access: string,
+      peerId: string,
+      kind: 'photos' | 'links',
+      before?: string,
+    ) =>
+      responseData<{
+        conversationId: string | null;
+        items: { id: string; attachmentId: string | null; links: string[] }[];
+        nextCursor: string | null;
+      }>(
+        await request(server)
+          .get(`/conversations/direct/${peerId}/shared`)
+          .set(headers(access))
+          .query({ kind, limit: 1, ...(before && { before }) })
+          .expect(200),
+      );
+    assert.equal(
+      (await shared(memberSession.access, owner.id, 'photos')).conversationId,
+      null,
+    );
+    const direct = responseData<{ id: string }>(
+      await createDirect(ownerSession.access, member.id).expect(201),
+    ).id;
+    const directPhoto = responseData<{
+      id: string;
+      attachment: { id: string; url: string };
+    }>(
+      await request(server)
+        .post(`/conversations/${direct}/attachments`)
+        .set(headers(ownerSession.access))
+        .field('clientMessageId', randomUUID())
+        .attach('file', image, {
+          filename: 'chat.png',
+          contentType: 'image/png',
+        })
+        .expect(201),
+    );
+    await sendMessage(
+      ownerSession.access,
+      direct,
+      randomUUID(),
+      'See https://example.test/first.',
+    ).expect(201);
+    await sendMessage(
+      memberSession.access,
+      direct,
+      randomUUID(),
+      'See http://example.test/second!',
+    ).expect(201);
+    const photos = await shared(memberSession.access, owner.id, 'photos');
+    assert.equal(photos.conversationId, direct);
+    assert.deepEqual(
+      photos.items.map(({ attachmentId }) => attachmentId),
+      [directPhoto.attachment.id],
+    );
+    assert.deepEqual(
+      (await shared(outsiderSession.access, owner.id, 'photos')).items,
+      [],
+    );
+    const latestLinks = await shared(memberSession.access, owner.id, 'links');
+    assert.deepEqual(latestLinks.items[0].links, [
+      'http://example.test/second',
+    ]);
+    assert.ok(latestLinks.nextCursor);
+    assert.deepEqual(
+      (
+        await shared(
+          memberSession.access,
+          owner.id,
+          'links',
+          latestLinks.nextCursor,
+        )
+      ).items[0].links,
+      ['https://example.test/first'],
+    );
+    await request(server)
+      .delete(`/conversations/${direct}/messages/${directPhoto.id}/me`)
+      .set(headers(memberSession.access))
+      .expect(200);
+    assert.deepEqual(
+      (await shared(memberSession.access, owner.id, 'photos')).items,
+      [],
+    );
+    await request(server)
+      .get(directPhoto.attachment.url)
+      .set(headers(memberSession.access))
+      .expect(404);
+    assert.equal(
+      (await shared(ownerSession.access, member.id, 'photos')).items.length,
+      1,
+    );
+    await request(server)
+      .patch(`/conversations/${direct}/state`)
+      .set(headers(memberSession.access))
+      .send({ action: 'delete' })
+      .expect(200);
+    assert.deepEqual(
+      (await shared(memberSession.access, owner.id, 'links')).items,
+      [],
+    );
+
     await request(server)
       .delete(`/conversations/${id}/members/${member.id}`)
       .set(headers(ownerSession.access))
@@ -1523,6 +1689,12 @@ void describe('Registration and local login (e2e)', () => {
     assert.equal(storedImages.has(attachment.asset.publicId), false);
     assert.equal(
       await prisma.mediaAsset.findUnique({
+        where: { id: firstGroupAssetId },
+      }),
+      null,
+    );
+    assert.equal(
+      await prisma.mediaAsset.findUnique({
         where: { id: initial.avatarAssetId },
       }),
       null,
@@ -1530,11 +1702,11 @@ void describe('Registration and local login (e2e)', () => {
   });
 
   void it('searches literal text and only within the current group membership period', async () => {
-    const owner = await verifiedAccount();
+    const creator = await verifiedAccount();
     const member = await verifiedAccount();
     const outsider = await newSession((await verifiedAccount()).email);
-    const [ownerSession, memberSession] = await Promise.all([
-      newSession(owner.email),
+    const [creatorSession, memberSession] = await Promise.all([
+      newSession(creator.email),
       newSession(member.email),
     ]);
     const headers = (access: string) => ({
@@ -1543,36 +1715,36 @@ void describe('Registration and local login (e2e)', () => {
     });
     const group = await request(server)
       .post('/conversations/group')
-      .set(headers(ownerSession.access))
+      .set(headers(creatorSession.access))
       .send({ name: 'Search group', memberIds: [] })
       .expect(201);
     const { id } = (group.body as { data: { id: string } }).data;
     const base = `/conversations/${id}`;
     await sendMessage(
-      ownerSession.access,
+      creatorSession.access,
       id,
       randomUUID(),
       'Hidden 100% complete',
     ).expect(201);
     await request(server)
       .post(`${base}/members`)
-      .set(headers(ownerSession.access))
+      .set(headers(creatorSession.access))
       .send({ userId: member.id })
       .expect(200);
     await sendMessage(
-      ownerSession.access,
+      creatorSession.access,
       id,
       randomUUID(),
       '100x complete',
     ).expect(201);
     await sendMessage(
-      ownerSession.access,
+      creatorSession.access,
       id,
       randomUUID(),
       'Visible 100% complete',
     ).expect(201);
     const removed = await sendMessage(
-      ownerSession.access,
+      creatorSession.access,
       id,
       randomUUID(),
       'Deleted 100% complete',
@@ -1580,7 +1752,7 @@ void describe('Registration and local login (e2e)', () => {
     const messageId = (removed.body as { data: { id: string } }).data.id;
     await request(server)
       .delete(`${base}/messages/${messageId}`)
-      .set(headers(ownerSession.access))
+      .set(headers(creatorSession.access))
       .expect(200);
     const search = (access: string) =>
       request(server)
@@ -1674,9 +1846,9 @@ void describe('Registration and local login (e2e)', () => {
   });
 
   void it('relays messages and revocation across two Redis-backed API instances', async () => {
-    const owner = await verifiedAccount();
+    const creator = await verifiedAccount();
     const member = await verifiedAccount();
-    const ownerSession = await newSession(owner.email);
+    const creatorSession = await newSession(creator.email);
     const memberSession = await newSession(member.email);
     const headers = (access: string) => ({
       Cookie: `accessToken=${access}`,
@@ -1684,7 +1856,7 @@ void describe('Registration and local login (e2e)', () => {
     });
     const group = await request(server)
       .post('/conversations/group')
-      .set(headers(ownerSession.access))
+      .set(headers(creatorSession.access))
       .send({ name: 'Cluster group', memberIds: [member.id] })
       .expect(201);
     const { id } = (group.body as { data: { id: string } }).data;
@@ -1706,7 +1878,7 @@ void describe('Registration and local login (e2e)', () => {
         second.getHttpServer() as Server,
       );
       sockets.push(remote);
-      const local = await connectChat(ownerSession.access);
+      const local = await connectChat(creatorSession.access);
       sockets.push(local);
       const room = { conversationId: id };
       assert.ok((await chatAck(remote, 'conversation:join', room)).success);
@@ -1722,7 +1894,7 @@ void describe('Registration and local login (e2e)', () => {
         'message:new',
       );
       await sendMessage(
-        ownerSession.access,
+        creatorSession.access,
         id,
         randomUUID(),
         'Across instances',
@@ -1731,7 +1903,7 @@ void describe('Registration and local login (e2e)', () => {
       const revoked = nextChatEvent(remote, 'group:membership-revoked');
       await request(server)
         .delete(`/conversations/${id}/members/${member.id}`)
-        .set(headers(ownerSession.access))
+        .set(headers(creatorSession.access))
         .expect(200);
       await revoked;
       assert.equal(
@@ -1748,10 +1920,10 @@ void describe('Registration and local login (e2e)', () => {
   });
 
   void it('enforces group roles, history boundaries and multi-device membership revocation', async () => {
-    const owner = await verifiedAccount();
+    const creator = await verifiedAccount();
     const admin = await verifiedAccount();
     const member = await verifiedAccount();
-    const ownerSession = await newSession(owner.email);
+    const creatorSession = await newSession(creator.email);
     const adminSession = await newSession(admin.email);
     const memberSession = await newSession(member.email);
     const csrf = (access: string) => ({
@@ -1761,7 +1933,7 @@ void describe('Registration and local login (e2e)', () => {
     await createDirect(memberSession.access, admin.id).expect(201);
     const created = await request(server)
       .post('/conversations/group')
-      .set(csrf(ownerSession.access))
+      .set(csrf(creatorSession.access))
       .send({ name: 'Study group', memberIds: [admin.id] })
       .expect(201);
     const { id } = (created.body as { data: { id: string } }).data;
@@ -1773,11 +1945,13 @@ void describe('Registration and local login (e2e)', () => {
         .post(`${root}/members`)
         .set(csrf(access))
         .send({ userId: member.id });
-    const transfer = (userId: string) =>
+    const setRole = (access: string, userId: string, role: string) =>
       request(server)
-        .post(`${root}/transfer-ownership`)
-        .set(csrf(ownerSession.access))
-        .send({ userId });
+        .patch(`${root}/members/${userId}`)
+        .set(csrf(access))
+        .send({ role });
+    const leave = (access: string) =>
+      request(server).post(`${root}/leave`).set(csrf(access));
     const mark = (sequence: string) =>
       request(server)
         .post(`${root}/read`)
@@ -1786,27 +1960,25 @@ void describe('Registration and local login (e2e)', () => {
     const room = { conversationId: id };
 
     await add(adminSession.access).expect(403);
+    await setRole(adminSession.access, admin.id, 'ADMIN').expect(403);
     await detail(memberSession.access).expect(404);
-    await request(server)
-      .post(`${root}/leave`)
-      .set(csrf(ownerSession.access))
-      .expect(409);
-    await request(server)
-      .patch(`${root}/members/${admin.id}`)
-      .set(csrf(ownerSession.access))
-      .send({ role: 'ADMIN' })
-      .expect(200);
+    assert.equal(
+      responseData<{ myRole: string }>(
+        await detail(creatorSession.access).expect(200),
+      ).myRole,
+      'ADMIN',
+    );
+    await setRole(creatorSession.access, creator.id, 'MEMBER').expect(409);
+    await setRole(creatorSession.access, admin.id, 'ADMIN').expect(200);
+    await setRole(adminSession.access, creator.id, 'MEMBER').expect(200);
+    await setRole(adminSession.access, creator.id, 'ADMIN').expect(200);
     await request(server)
       .patch(root)
       .set(csrf(adminSession.access))
       .send({ name: 'Renamed' })
       .expect(200);
-    await request(server)
-      .delete(`${root}/members/${owner.id}`)
-      .set(csrf(adminSession.access))
-      .expect(403);
     const old = await sendMessage(
-      ownerSession.access,
+      creatorSession.access,
       id,
       randomUUID(),
       'Before join',
@@ -1881,7 +2053,7 @@ void describe('Registration and local login (e2e)', () => {
       }>(device1, 'message:new');
       await request(server)
         .post(`${root}/messages`)
-        .set(csrf(ownerSession.access))
+        .set(csrf(creatorSession.access))
         .send({
           clientMessageId: randomUUID(),
           content: 'Reply after join',
@@ -1955,16 +2127,16 @@ void describe('Registration and local login (e2e)', () => {
         socket.once('message:new', () => {
           leaked = true;
         });
-      const ownerSocket = await connectChat(ownerSession.access);
-      sockets.push(ownerSocket);
-      const ownerEvent = nextChatEvent(ownerSocket, 'message:new');
+      const creatorSocket = await connectChat(creatorSession.access);
+      sockets.push(creatorSocket);
+      const creatorEvent = nextChatEvent(creatorSocket, 'message:new');
       await sendMessage(
-        ownerSession.access,
+        creatorSession.access,
         id,
         randomUUID(),
         'While absent',
       ).expect(201);
-      await ownerEvent;
+      await creatorEvent;
       assert.equal(leaked, false);
       await add(adminSession.access).expect(200);
       const bounded = (
@@ -1989,25 +2161,128 @@ void describe('Registration and local login (e2e)', () => {
       );
       assert.ok((await chatAck(device1, 'conversation:join', room)).success);
       assert.ok((await chatAck(device1, 'typing:start', room)).success);
-      const checks = await Promise.all([
-        transfer(admin.id),
-        transfer(member.id),
-      ]);
-      assert.deepEqual(checks.map(({ status }) => status).sort(), [200, 403]);
+      await leave(creatorSession.access).expect(200);
+      await detail(creatorSession.access).expect(404);
       assert.equal(
         await prisma.conversationMember.count({
-          where: { conversationId: id, leftAt: null, role: 'OWNER' },
+          where: { conversationId: id, leftAt: null, role: 'ADMIN' },
         }),
         1,
       );
-      await request(server)
-        .post(`${root}/leave`)
-        .set(csrf(ownerSession.access))
-        .expect(200);
-      await detail(ownerSession.access).expect(404);
+      const updated = nextChatEvent<{ conversationId: string }>(
+        device1,
+        'group:updated',
+      );
+      await leave(adminSession.access).expect(200);
+      assert.deepEqual(await updated, room);
+      assert.equal(
+        responseData<{ myRole: string }>(
+          await detail(memberSession.access).expect(200),
+        ).myRole,
+        'ADMIN',
+      );
+      await leave(memberSession.access).expect(200);
+      assert.equal(
+        await prisma.conversationMember.count({
+          where: { conversationId: id, leftAt: null },
+        }),
+        0,
+      );
     } finally {
       for (const socket of sockets) socket.disconnect();
     }
+  });
+
+  void it('serializes concurrent group demotions, removals and departures', async () => {
+    const [first, second, member] = await Promise.all([
+      verifiedAccount(),
+      verifiedAccount(),
+      verifiedAccount(),
+    ]);
+    const [firstSession, secondSession] = await Promise.all([
+      newSession(first.email),
+      newSession(second.email),
+    ]);
+    const auth = (access: string) => ({
+      Cookie: `accessToken=${access}`,
+      'X-CSRF-Protection': '1',
+    });
+    const setRole = (
+      id: string,
+      access: string,
+      userId: string,
+      role: string,
+    ) =>
+      request(server)
+        .patch(`/conversations/${id}/members/${userId}`)
+        .set(auth(access))
+        .send({ role });
+    const remove = (id: string, access: string, userId: string) =>
+      request(server)
+        .delete(`/conversations/${id}/members/${userId}`)
+        .set(auth(access));
+    const leave = (id: string, access: string) =>
+      request(server).post(`/conversations/${id}/leave`).set(auth(access));
+    const active = (id: string) =>
+      prisma.conversationMember.findMany({
+        where: { conversationId: id, leftAt: null },
+        orderBy: [{ joinedAt: 'asc' }, { id: 'asc' }],
+        select: { userId: true, role: true },
+      });
+    async function group(name: string) {
+      const result = await request(server)
+        .post('/conversations/group')
+        .set(auth(firstSession.access))
+        .send({ name, memberIds: [second.id, member.id] })
+        .expect(201);
+      const { id } = responseData<{ id: string }>(result);
+      await setRole(id, firstSession.access, second.id, 'ADMIN').expect(200);
+      return id;
+    }
+
+    const demotionGroup = await group('Concurrent group role changes');
+    const demotions = await Promise.all([
+      setRole(demotionGroup, firstSession.access, first.id, 'MEMBER'),
+      setRole(demotionGroup, secondSession.access, second.id, 'MEMBER'),
+    ]);
+    assert.deepEqual(demotions.map(({ status }) => status).sort(), [200, 409]);
+    const remaining = (await active(demotionGroup)).filter(
+      ({ role }) => role === 'ADMIN',
+    );
+    assert.equal(remaining.length, 1);
+    const lastAdminAccess =
+      remaining[0].userId === first.id
+        ? firstSession.access
+        : secondSession.access;
+    const [removal, departure] = await Promise.all([
+      remove(demotionGroup, lastAdminAccess, member.id),
+      leave(demotionGroup, lastAdminAccess),
+    ]);
+    assert.ok([200, 404].includes(removal.status));
+    assert.equal(departure.status, 200);
+    const successors = await active(demotionGroup);
+    assert.equal(successors.length, removal.status === 200 ? 1 : 2);
+    assert.equal(successors[0].role, 'ADMIN');
+    assert.equal(successors.filter(({ role }) => role === 'ADMIN').length, 1);
+
+    const removalGroup = await group('Concurrent group removals');
+    const removals = await Promise.all([
+      remove(removalGroup, firstSession.access, second.id),
+      remove(removalGroup, secondSession.access, first.id),
+    ]);
+    assert.deepEqual(removals.map(({ status }) => status).sort(), [200, 404]);
+    const survivors = await active(removalGroup);
+    assert.equal(survivors.length, 2);
+    assert.equal(survivors.filter(({ role }) => role === 'ADMIN').length, 1);
+
+    const departureGroup = await group('Concurrent group departures');
+    await Promise.all([
+      leave(departureGroup, firstSession.access).expect(200),
+      leave(departureGroup, secondSession.access).expect(200),
+    ]);
+    assert.deepEqual(await active(departureGroup), [
+      { userId: member.id, role: 'ADMIN' },
+    ]);
   });
 
   void it('keeps replies, tombstones, retries and concurrent read receipts consistent', async () => {
@@ -2520,6 +2795,65 @@ void describe('Registration and local login (e2e)', () => {
       ).items.map(({ id: resultId }) => resultId),
       [activeId],
     );
+  });
+
+  void it('archives groups per account and rejects state changes from a stale account view', async () => {
+    const creator = await verifiedAccount();
+    const member = await verifiedAccount();
+    const creatorSession = await newSession(creator.email);
+    const memberSession = await newSession(member.email);
+    const name = 'Group archive isolation';
+    const created = await request(server)
+      .post('/conversations/group')
+      .set('Cookie', `accessToken=${creatorSession.access}`)
+      .set('X-CSRF-Protection', '1')
+      .send({ name, memberIds: [member.id] })
+      .expect(201);
+    const { id } = responseData<{ id: string }>(created);
+    const state = (access: string, accountId: string, action: string) =>
+      request(server)
+        .patch(`/conversations/${id}/state`)
+        .set('Cookie', `accessToken=${access}`)
+        .set('X-CSRF-Protection', '1')
+        .send({ action, accountId });
+    const list = async (access: string, query: Record<string, string> = {}) =>
+      responseData<{ items: { id: string; archived: boolean }[] }>(
+        await request(server)
+          .get('/conversations')
+          .set('Cookie', `accessToken=${access}`)
+          .query(query)
+          .expect(200),
+      ).items.map(({ id, archived }) => ({ id, archived }));
+
+    await state(creatorSession.access, member.id, 'archive').expect(409);
+    assert.deepEqual(await list(creatorSession.access), [
+      { id, archived: false },
+    ]);
+    assert.deepEqual(await list(memberSession.access), [
+      { id, archived: false },
+    ]);
+
+    await state(memberSession.access, member.id, 'archive').expect(200);
+    assert.deepEqual(await list(memberSession.access), []);
+    assert.deepEqual(await list(memberSession.access, { archived: '1' }), [
+      { id, archived: true },
+    ]);
+    assert.deepEqual(await list(memberSession.access, { q: name }), [
+      { id, archived: true },
+    ]);
+    assert.deepEqual(await list(creatorSession.access, { q: name }), [
+      { id, archived: false },
+    ]);
+    assert.deepEqual(await list(creatorSession.access, { archived: '1' }), []);
+
+    await state(creatorSession.access, creator.id, 'archive').expect(200);
+    await state(memberSession.access, member.id, 'unarchive').expect(200);
+    assert.deepEqual(await list(memberSession.access), [
+      { id, archived: false },
+    ]);
+    assert.deepEqual(await list(creatorSession.access, { archived: '1' }), [
+      { id, archived: true },
+    ]);
   });
 
   void it('scopes typing and presence to peers and keeps multi-device tracking active', async () => {

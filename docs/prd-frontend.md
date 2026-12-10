@@ -4,15 +4,15 @@
 
 | Informasi          | Detail                                                                         |
 | ------------------ | ------------------------------------------------------------------------------ |
-| Versi              | 1.3 — BFF local development                                                     |
-| Tanggal            | 9 Desember 2026                                                                |
+| Versi              | 1.7 — Contact Info dan shared content                                          |
+| Tanggal            | 10 Desember 2026                                                               |
 | Scope              | Web frontend (`apps/web`)                                                      |
-| Referensi utama    | `prd-backend.md` (Backend PRD, 8 Desember 2026)                        |
+| Referensi utama    | `prd-backend.md` (Backend PRD, 10 Desember 2026)                       |
 | Target             | Aplikasi chat responsif bergaya WhatsApp, terintegrasi dengan NestJS           |
-| Status frontend    | Belum diverifikasi; seluruh checklist awal terbuka                             |
-| Backend checkpoint | Phase 8 tersedia secara lokal; integrasi Cloudinary asli belum terverifikasi    |
+| Status frontend    | Group Info, Contact Info, shared photos/links, dan infinite scroll tersedia    |
+| Backend checkpoint | Group avatar memakai Cloudinary; migration avatar sudah diterapkan ke DB lokal |
 
-> Nama Connectly mengikuti judul PRD backend; Chatly mengikuti nama produk/folder media yang digunakan dalam pembahasan. Konfirmasi branding akhir sebelum publikasi. Dokumen ini mengasumsikan Next.js web sebagai target pertama; React Native (`apps/app`) di luar scope. Semua pilihan UI dan stack frontend adalah usulan, bukan hasil inspeksi source code.
+> Nama Connectly mengikuti judul PRD backend; Chatly mengikuti nama produk/folder media yang digunakan dalam pembahasan. Konfirmasi branding akhir sebelum publikasi. Implementasi dan keputusan yang terverifikasi dicatat per fase di bawah; React Native (`apps/app`) tetap di luar scope.
 
 ## 1. Ringkasan produk
 
@@ -29,7 +29,7 @@ Aplikasi web komunikasi real-time memungkinkan pengguna masuk, menemukan penggun
 
 Video chat belum termasuk milestone gambar backend meskipun folder Cloudinary video telah dibahas. Jangan menampilkan fitur video upload seolah tersedia. Tidak mengklaim end-to-end encryption.
 
-## 2. Technology stack (usulan)
+## 2. Technology stack yang digunakan
 
 | Teknologi                                     | Fungsi                                                              |
 | --------------------------------------------- | ------------------------------------------------------------------- |
@@ -39,11 +39,11 @@ Video chat belum termasuk milestone gambar backend meskipun folder Cloudinary vi
 | Axios                                         | Browser HTTP client ke `/api` same-origin, refresh single-flight    |
 | Next.js Route Handlers + server-only fetch    | BFF REST, relay cookie, OAuth, media privat                         |
 | Local same-origin proxy                       | Meneruskan UI/REST ke Next.js dan Socket.IO ke NestJS                |
-| TanStack Query                                | Server state, pagination, invalidation                              |
+| TanStack Query                                | Server state, cache, invalidation, cursor-backed infinite scroll     |
 | React state/context                           | State UI dan lifecycle socket; tambah store global hanya bila perlu |
 | Socket.IO Client                              | Event real-time namespace `/chat`                                   |
-| React Hook Form + Zod                         | Form dan validasi UX; backend tetap authoritative                   |
-| Vitest atau tooling unit existing; Playwright | Unit/component dan browser E2E                                      |
+| React state dan komponen form existing        | Form dan validasi UX; backend tetap authoritative                   |
+| Node.js test runner + Playwright Core         | Kontrak BFF dan browser smoke                                      |
 | pnpm                                          | Package manager monorepo                                            |
 
 Inspeksi versi dependency, lockfile, lint, dan konfigurasi existing sebelum install. Jangan menambah library yang menduplikasi fungsi. Tidak menambahkan Prisma, Redis, BullMQ atau Cloudinary secret ke frontend. Tidak membuat API Next.js yang menduplikasi business logic NestJS.
@@ -88,23 +88,26 @@ Route Handler HTTP biasa tidak dijadikan tunnel WebSocket. Local same-origin pro
 
 Usulan visual: layout familiar seperti WhatsApp, bukan salinan branding. Dark/light theme, warna aksen hijau atau teal, tipografi jelas, bubble pesan dan waktu ringkas. Gunakan komponen konsisten, fokus keyboard terlihat, label form, kontras memadai, dan status yang tidak hanya bergantung pada warna.
 
-Desktop: sidebar navigasi tipis (chat, notifikasi, profil), daftar conversation dengan search/unread, panel chat dengan header, message list dan composer. Panel detail percakapan muncul bila dibutuhkan. Tablet: daftar dan chat menyesuaikan ruang. Mobile web: satu panel per layar; tombol kembali dari chat ke daftar; composer tetap terjangkau saat keyboard terbuka. Tidak perlu sidebar tiga kolom pada layar kecil.
+Desktop saat ini menampilkan daftar chat dan detail percakapan berdampingan. Tablet/mobile memakai satu panel per layar, tombol kembali, serta navigasi Chats/Search/Profile; composer tetap terjangkau saat keyboard terbuka. Inbox notifikasi belum menjadi bagian navigasi web.
 
 Pencarian pada beranda Chats mencari nama dan pesan di seluruh percakapan milik pengguna, baik aktif maupun arsip. Hasil percakapan arsip diberi label **Archived**; tampilan Archived chats tetap dapat membatasi daftar hanya ke percakapan arsip.
 
-| Route usulan             | Akses                | Isi                                  |
+| Route frontend saat ini  | Akses                | Isi                                  |
 | ------------------------ | -------------------- | ------------------------------------ |
 | `/login`                 | Publik               | Email/password dan Google            |
 | `/register`              | Publik               | Nama, email, password                |
-| `/verify-email`          | Pending registration | OTP dan resend                       |
+| `/verify`                | Pending registration | OTP dan resend                       |
 | `/forgot-password`       | Publik               | Permintaan recovery                  |
 | `/reset-password`        | Publik               | Form reset sesuai kontrak aktual     |
-| `/chat`                  | Auth                 | Daftar conversation, empty state     |
-| `/chat/[conversationId]` | Auth                 | Riwayat, composer, detail lawan/grup |
+| `/chats`                 | Auth                 | Daftar conversation, empty state     |
+| `/chat/[id]`            | Auth                 | Riwayat, composer, detail lawan/grup |
 | `/profile`               | Auth                 | Nama, username, avatar, logout       |
-| `/notifications`         | Auth                 | Inbox P2                             |
 
-Route UI tidak harus sama dengan path backend. Gunakan modal/drawer untuk new chat, pencarian user, create group, detail group, edit profil dan konfirmasi delete/logout. Navigasi URL chat harus mendukung refresh dan back/forward tanpa kehilangan sesi.
+Route UI tidak harus sama dengan path backend. Route `/notifications` belum tersedia di web; inbox notifikasi backend belum terhubung ke UI/BFF. Gunakan modal/drawer untuk new chat, pencarian user, create group, detail group, edit profil dan konfirmasi delete/logout. Navigasi URL chat harus mendukung refresh dan back/forward tanpa kehilangan sesi.
+
+**Group Info.** Tekan nama atau avatar grup pada header untuk membuka panel kanan pada desktop dan sheet pada mobile/tablet. Panel menampilkan avatar fallback, nama, jumlah anggota aktif, display name, `@username`, role dan label `You`. Ketuk baris anggota lain untuk membuka sheet dari bawah. Semua anggota dapat membuka Contact Info, melihat profil publik anggota, dan memilih Message untuk membuka atau membuat chat langsung. ADMIN juga dapat mengubah nama/avatar, menambahkan anggota, serta menjalankan Make admin, Dismiss as admin dan Remove from group. Perubahan role, pengeluaran anggota, dan Exit group memakai konfirmasi.
+
+**Contact Info.** Buka dari nama atau avatar pada header chat langsung, atau dari sheet anggota grup. Desktop memakai panel sisi kanan; mobile/tablet memakai sheet dari bawah dengan pola visual WhatsApp. Bagian Shared content menampilkan foto yang bisa diperbesar dan tautan HTTP(S) dari chat langsung dengan kontak tersebut. Daftar memakai cursor, memuat foto saat diperlukan, dan diperbarui setelah perubahan pesan. Membuka panel sebelum chat langsung dibuat menampilkan kondisi kosong. Dokumen/file umum dan video tidak termasuk fitur yang tersedia.
 
 ### UI states wajib
 
@@ -129,9 +132,9 @@ Route UI tidak harus sama dengan path backend. Gunakan modal/drawer untuk new ch
 
 ### Integrasi auth
 
-Endpoint pasti untuk current user dirujuk sebagai `/auth/me` dalam PRD backend, dengan catatan harus diverifikasi. Register `/auth/register`, verify `/auth/verify-email`, resend `/auth/resend-otp`, login `/auth/login`, refresh `/auth/refresh`, logout `/auth/logout`, Google dan recovery mengikuti dokumentasi auth lama dan harus dicocokkan dengan `/docs-json`, controller serta DTO aktual. Jangan menebak payload OAuth, refresh, reset, atau callback. Gunakan redirect browser ke endpoint OAuth BFF same-origin dan hanya menerima return URL yang aman; callback juga melalui BFF same-origin. Registrasi pending tidak sama dengan sesi login.
+Kontrak yang dipakai saat ini mengikuti controller NestJS dan BFF: current user `/auth/me`, register `/auth/register`, verify `/auth/verify-email`, resend `/auth/resend-otp`, login `/auth/login`, refresh `/auth/refresh`, logout `/auth/logout`, Google, dan recovery. Browser hanya memanggil route BFF `/api/auth/...`. Pertahankan payload/controller aktual; jangan menebak payload OAuth, refresh, reset, atau callback. Gunakan redirect browser ke endpoint OAuth BFF same-origin dan hanya menerima return URL yang aman; callback juga melalui BFF same-origin. Registrasi pending tidak sama dengan sesi login.
 
-Cookie access aktual bernama `accessToken` menurut PRD backend. Keberadaan cookie saja tidak membuktikan token valid: current-user check tetap harus berhasil melalui BFF. Nama refresh, OAuth state cookie, Path, Domain dan semua atribut harus diaudit dari controller aktual sebelum coding. NestJS tetap menerbitkan, merotasi dan menghapus cookie; BFF meneruskan Set-Cookie pada response origin web. Browser tidak membaca token melalui JS/localStorage/sessionStorage; token tidak dikembalikan dalam JSON.
+Cookie access aktual bernama `accessToken`; BFF juga menangani refresh cookie dan cookie flow Google secara terpisah. Keberadaan cookie saja tidak membuktikan token valid: current-user check tetap dilakukan melalui BFF. NestJS menerbitkan, merotasi dan menghapus cookie; BFF membatasi forwarding per endpoint dan meneruskan Set-Cookie pada response origin web. Browser tidak membaca token melalui JS/localStorage/sessionStorage; token tidak dikembalikan dalam JSON.
 
 - Access cookie harus mencakup `/api`, `/socket.io/` dan halaman protected bila SSR memerlukannya; gunakan Path `/`. Refresh cookie dibatasi pada `/api/auth` jika kompatibel dengan seluruh endpoint refresh/logout yang membutuhkan cookie tersebut. Mapping dari upstream `/auth` (atau prefix aktual) ke `/api/auth` dilakukan konsisten saat set, rotation dan clear; pertahankan expiry, Secure di HTTPS, HttpOnly, SameSite sesuai kontrak. Jangan menciptakan cookie duplikat dengan path berbeda; uji migrasi/clear cookie lama bila ada.
 - BFF membaca cookie request dan meneruskan hanya cookie yang diperlukan per endpoint. Tidak memforward refresh token ke resource biasa atau gateway Socket.IO. Next.js server tidak dapat memulihkan cookie yang belum dikirim browser. Protected layout dapat memeriksa current user lewat server-only service; jika refresh diperlukan, gunakan Route Handler/browser bootstrap agar Set-Cookie baru benar-benar sampai ke browser. Jangan mencoba set cookie dari Server Component render.
@@ -147,8 +150,8 @@ Refresh: interceptor hanya untuk protected request yang gagal karena autentikasi
 | F-U01 | Current profile | Tampilkan data profil sendiri dari API existing                                                                      |
 | F-U02 | Update profil   | PATCH `/users/me` untuk display name dan username. Tampilkan error inline untuk konflik username. |
 | F-U03 | Search user     | Prefix username case-insensitive, minimal 2 karakter, debounce 300 ms, cursor pagination, cancel stale requests; render avatar, display name dan @username |
-| F-U04 | Public profile  | GET `/users/:id`; jangan mengekspos email privat                                                                     |
-| F-U05 | Avatar          | P2: upload field `file` melalui PATCH `/users/me/avatar`; 2 MiB maksimum, JPEG/PNG/WebP statis; preview dan progress |
+| F-U04 | Public profile  | Data publik berisi id, display name, username dan avatar; jangan mengekspos email privat. Group Info memakai data anggota dari detail grup. |
+| F-U05 | Avatar          | Upload field `file` melalui PATCH `/users/me/avatar`; maksimum 2 MiB, JPEG/PNG/WebP statis; preview, progress dan error state |
 
 Di `/profile`, status email terverifikasi berasal dari `emailVerifiedAt` pada `/api/auth/me`. Reset password memakai kode email dan form inline. Setelah reset, NestJS mencabut semua sesi dan frontend membuat sesi baru dengan password yang baru dimasukkan agar pengguna tetap di profil. Jika login ulang gagal, pengguna masuk kembali melalui halaman login.
 
@@ -167,10 +170,10 @@ Verifikasi lokal 9 Desember 2026 mencakup 6 tes kontrak BFF, smoke Chrome pada l
 | ID    | Requirement        | Acceptance criteria                                                                                                                                          |
 | ----- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | F-C01 | New direct chat    | POST recipientId; buka ID dari response 200 existing atau 201 new; jangan duplikasi conversation                                                             |
-| F-C02 | List               | Cursor pagination, preview, waktu, unread; merge ID, refetch saat update/reconnect                                                                           |
+| F-C02 | List               | Infinite scroll otomatis tanpa tombol Load more; fetch bertahap memakai cursor API, preview, waktu, unread; merge ID dan refetch saat update/reconnect      |
 | F-C03 | Detail             | Fetch detail sebelum render data privat; 404 menutup akses, tidak menampilkan cached history                                                                 |
-| F-C04 | Group creation     | P1: name 1–100 karakter setelah trim, memberIds pengguna terverifikasi, batas 100 anggota aktif termasuk pembuat                                             |
-| F-C05 | Group management   | P1: tombol sesuai myRole; OWNER/ADMIN rename/add, ADMIN hanya remove MEMBER; OWNER mengubah role dan transfer ownership; OWNER transfer dahulu sebelum leave |
+| F-C04 | Group creation     | Nama 1–100 karakter setelah trim, memberIds pengguna terverifikasi, batas 100 anggota aktif, pembuat menjadi ADMIN |
+| F-C05 | Group management   | ADMIN mengubah nama/avatar, menambah atau mengeluarkan anggota, dan mengubah role. MEMBER dapat melihat info dan memakai chat. Semua anggota dapat keluar. |
 | F-C06 | Membership revoked | Hapus cache, room subscription, draft/pending attachment group dan akses detail segera; refetch jika ditambahkan kembali                                     |
 
 Group history hanya mencakup sequence setelah `joinedAfterSequence` untuk membership saat ini. Jangan menampilkan cached history dari periode sebelum rejoin. `conversation:leave` hanya keluar socket room, bukan keluar membership; gunakan REST `/conversations/:id/leave` untuk tindakan keluar grup.
@@ -209,7 +212,7 @@ Namespace `/chat`, path `/socket.io/`; handshake access cookie dan origin valid.
 | typing:updated                    | Listen | conversationId, userId, isTyping                                    |
 | presence:get                      | Emit   | conversationId; snapshot dalam ACK                                  |
 | presence:updated                  | Listen | userId, status, lastSeenAt                                          |
-| group:updated                     | Listen | conversationId; refetch group                                       |
+| group:updated                     | Listen | conversationId; refetch detail dan daftar, termasuk perubahan role dan promosi otomatis |
 | group:membership-revoked          | Listen | conversationId; purge private state                                 |
 
 ACK `{success:true,data:...}` atau `{success:false,code,message}`. Gunakan timeout usulan 10 detik, retry manual/terbatas untuk pesan dengan UUID sama. Server limit yang tercatat: 20 koneksi/IP/menit, 60 join/user/menit, 30 send/edit/delete per user/menit, 120 typing/user/menit, payload 16 KiB. Reconnect otomatis tanpa batas dengan exponential backoff dan jitter; bila token expired, pulihkan sesi via HTTP lalu sambungkan kembali. Jangan refresh untuk semua error handshake. Rate limit ditampilkan pada aksi terkait dan dihormati. Jangan mengirim typing atau read loop saat disconnected. Jangan menampilkan banner/status atau tombol reconnect global; kegagalan kirim ditampilkan pada bubble pesan terkait.
@@ -236,7 +239,7 @@ sequenceDiagram
 
 ## 9. REST API integration matrix
 
-Path pada tabel adalah kontrak upstream NestJS (relatif terhadap base API aktual). Browser menggunakan path BFF dengan prefix `/api` untuk setiap baris; contoh `/api/conversations/direct` diteruskan server-side ke `/conversations/direct` pada NestJS. Jika upstream memiliki global prefix, masukkan prefix ke BACKEND_API_URL sekali saja. Periksa DTO, envelope dan Swagger internal sebelum coding. Tambahkan route auth yang disebut pada bagian 5 ke allowlist. Tidak semua bentuk response lengkap tersedia pada PRD backend.
+Path pada tabel adalah kontrak upstream NestJS (relatif terhadap base API aktual). Untuk endpoint yang sudah diintegrasikan, browser memakai route BFF same-origin dengan prefix `/api`; contoh `/api/conversations/direct` diteruskan server-side ke `/conversations/direct` pada NestJS. Tidak semua endpoint backend sudah diekspos oleh BFF web (lihat catatan setelah tabel). Jika upstream memiliki global prefix, masukkan prefix ke `BACKEND_API_URL` sekali saja. Periksa DTO, envelope dan Swagger internal sebelum mengubah kontrak.
 
 | Method | Endpoint                                                  | Penggunaan                                            |
 | ------ | --------------------------------------------------------- | ----------------------------------------------------- |
@@ -245,7 +248,7 @@ Path pada tabel adalah kontrak upstream NestJS (relatif terhadap base API aktual
 | GET    | `/users/search?q=...&limit=20&cursor=...`                 | Search user                                           |
 | GET    | `/users/:id`                                              | Public profile                                        |
 | POST   | `/conversations/direct`                                   | Create/open direct `{recipientId}`                    |
-| GET    | `/conversations?limit=20&cursor=...`                      | List; `q` mencari aktif dan arsip, `archived=1` membatasi ke arsip |
+| GET    | `/conversations?limit=20&cursor=...`                      | Fetch bertahap untuk infinite scroll; `q` mencari aktif/arsip, `archived=1` membatasi ke arsip |
 | GET    | `/conversations/:id`                                      | Detail                                                |
 | GET    | `/conversations/:id/messages?before=...&limit=30`         | Older history                                         |
 | GET    | `/conversations/:id/messages?afterSequence=...&limit=100` | Catch-up                                              |
@@ -256,19 +259,22 @@ Path pada tabel adalah kontrak upstream NestJS (relatif terhadap base API aktual
 | POST   | `/conversations/:id/read`                                 | `{sequence: "42"}`                                    |
 | POST   | `/conversations/group`                                    | `{name,memberIds}`                                    |
 | PATCH  | `/conversations/:id`                                      | Rename group                                          |
+| PATCH  | `/conversations/:id/avatar`                              | Multipart `file`; admin mengganti avatar grup         |
 | POST   | `/conversations/:id/members`                              | Add member; cek DTO                                   |
-| PATCH  | `/conversations/:id/members/:userId`                      | Update role; cek DTO                                  |
+| PATCH  | `/conversations/:id/members/:userId`                      | `{role: "ADMIN" \| "MEMBER"}` untuk ADMIN. HTTP 409 jika menurunkan admin terakhir. |
 | DELETE | `/conversations/:id/members/:userId`                      | Remove member                                         |
-| POST   | `/conversations/:id/leave`                                | Leave group                                           |
-| POST   | `/conversations/:id/transfer-ownership`                   | `{userId}`                                            |
+| POST   | `/conversations/:id/leave`                                | Keluar dari grup. Jika admin terakhir keluar, backend mempromosikan anggota yang tersisa. |
 | PATCH  | `/users/me/avatar`                                        | Multipart `file`                                      |
 | POST   | `/conversations/:id/attachments`                          | Multipart `file`, clientMessageId, replyToId opsional |
 | GET    | `/conversations/:id/attachments/:attachmentId`            | Read protected media                                  |
+| GET    | `/conversations/direct/:recipientId/shared`                | Daftar Photos atau Links lewat `kind`, `before`, dan `limit` |
 | GET    | `/conversations/:id/messages/search?q=...`                | Search text; q min 3, before cursor                   |
 | GET    | `/notifications?before=...&limit=30`                      | Inbox                                                 |
 | PATCH  | `/notifications/:id/read`                                 | Mark notification read                                |
 
 Message minimal berdasarkan backend: id, conversationId, clientMessageId, senderId, sequence (string), type, content (nullable), createdAt. Phase 6 replyTo berisi id, senderId, deletedAt, dan edit/delete timestamp sesuai response aktual. List/detail berisi readPointers dan unreadCount; GROUP juga myRole, role peserta, joinedAfterSequence. Jangan menebak field lain. Gunakan type hasil OpenAPI untuk REST bila tooling mendukung, dan typed contract manual untuk socket. Jangan impor generated Prisma client ke web.
+
+Tabel di atas mencatat kontrak backend dan integrasi frontend yang tersedia. BFF web menyediakan baca gambar privat untuk galeri Contact Info. Route publik `GET /users/:id`, upload gambar dari composer, dan inbox notifikasi masih berada di roadmap frontend.
 
 ### Error handling
 
@@ -283,7 +289,7 @@ Message minimal berdasarkan backend: id, conversationId, clientMessageId, sender
 | 503/5xx         | Layanan sementara tidak tersedia, retry terkontrol; jangan menyalahkan format file yang sudah lolos |
 | Network timeout | Status tidak pasti; resync/retry idempotent, jangan menyatakan pesan pasti gagal                    |
 
-## 10. Media, search dan notifications (P2)
+## 10. Media, search dan notifications (backend P2; integrasi frontend parsial)
 
 - Avatar: public URL Cloudinary dari API (aset publik boleh dimuat langsung dari CDN dengan allowlist; bukan akses NestJS), 2 MiB; fallback initials bila gagal. Upload gambar chat: 5 MiB, JPEG/PNG/WebP statis. Validasi client untuk UX, backend tetap validasi isi file dan encode WebP. Gunakan multipart FormData tanpa mengatur boundary manual.
 - Upload attachment merupakan satu operasi upload + send IMAGE, bukan upload lalu message:send terpisah. Gunakan UUID sama untuk retry file/payload identik. Gambar tidak dapat diedit; hapus menjadi tombstone.
@@ -292,56 +298,22 @@ Message minimal berdasarkan backend: id, conversationId, clientMessageId, sender
 - Inbox notifikasi: fetch dengan cursor, mark read, refetch saat fokus/reconnect atau event yang relevan; tidak mengasumsikan event push khusus notifikasi karena belum ada kontrak. Jika conversation tidak lagi dapat diakses, tampilkan state unavailable.
 - Integrasi Cloudinary asli belum diverifikasi; test mock di CI tidak membuktikan upload nyata. Tampilkan error upload dan retry, jangan mengganti key dengan Master Admin di frontend.
 
-## 11. Struktur folder target
+## 11. Struktur frontend saat ini
 
 ```text
 apps/web/
-├── src/
-│   ├── app/
-│   │   ├── (auth)/
-│   │   │   ├── login/page.tsx
-│   │   │   ├── register/page.tsx
-│   │   │   ├── verify-email/page.tsx
-│   │   │   ├── forgot-password/page.tsx
-│   │   │   └── reset-password/page.tsx
-│   │   ├── (protected)/
-│   │   │   ├── layout.tsx
-│   │   │   ├── chat/page.tsx
-│   │   │   ├── chat/[conversationId]/page.tsx
-│   │   │   ├── profile/page.tsx
-│   │   │   └── notifications/page.tsx
-│   │   ├── api/                 # Route Handlers BFF allowlisted
-│   │   │   ├── auth/.../route.ts
-│   │   │   ├── users/.../route.ts
-│   │   │   ├── conversations/.../route.ts
-│   │   │   └── notifications/.../route.ts
-│   │   ├── layout.tsx
-│   │   └── globals.css
-│   ├── components/ui/
-│   ├── features/
-│   │   ├── auth/
-│   │   ├── users/
-│   │   ├── conversations/
-│   │   ├── messages/
-│   │   ├── presence/
-│   │   ├── attachments/
-│   │   └── notifications/
-│   ├── lib/
-│   │   ├── server/              # server-only
-│   │   │   ├── upstream-client.ts
-│   │   │   ├── bff-response.ts  # cookies, errors, streaming
-│   │   │   └── bff-security.ts  # origin/allowlist
-│   │   ├── api-client.ts       # browser /api only
-│   │   ├── socket-client.ts
-│   │   └── query-client.ts
-│   ├── providers/
-│   └── types/
-├── tests/
-├── .env.example
+├── app/
+│   ├── (auth)/                  # login, register, verify, recovery
+│   ├── (app)/                   # chats, chat/[id], profile, search
+│   └── api/                     # allowlisted BFF Route Handlers
+├── components/                  # chat, auth, dialogs, UI
+├── lib/                         # API clients, hooks, server/auth-bff
+├── scripts/                     # local same-origin gateway
+├── test/                        # Node.js contracts and Playwright smoke
 └── package.json
 ```
 
-Gunakan struktur existing jika berbeda. Pisahkan API calls, feature hooks, komponen dan tipe hanya bila memberi manfaat. Hindari global store yang menyalin seluruh query cache. Gunakan query key berisi user/session scope + resource ID + filter, clear pada logout. Server Component menggunakan server-only BFF service bila diperlukan; Client Component untuk interaksi/auth bootstrap/socket. Jangan persist chat cache secara default.
+Gunakan struktur tersebut sebagai peta implementasi saat ini, bukan target refactor. Pisahkan API calls, feature hooks, komponen dan tipe hanya bila memberi manfaat. Hindari global store yang menyalin seluruh query cache. Gunakan query key berisi user/session scope + resource ID + filter, clear pada logout. Jangan persist chat cache secara default.
 
 ## 12. Local development environment
 
@@ -368,16 +340,16 @@ Akses UI melalui `http://localhost:8080`, bukan langsung ke Next.js `:3000`. Pro
 | Reliability     | ACK/retry idempotent, reconnect dan resync otomatis di background, race handling; tidak ada banner reconnect global          |
 | Accessibility   | Keyboard navigation, focus management, aria-label, status accessible, kontras memadai                                       |
 | Responsiveness  | Uji mobile 360 px, tablet, desktop; no horizontal overflow; composer tidak tertutup                                         |
-| Performance     | Cursor pagination, lazy media, debounce, batched invalidation; virtualisasi hanya bila diperlukan berdasarkan pengukuran    |
+| Performance     | Infinite scroll chat dengan fetch cursor bertahap, lazy media, debounce, batched invalidation; virtualisasi hanya bila diperlukan |
 | Maintainability | Type-safe API/ACK contracts, lint/typecheck/build/test, tanpa duplikasi business logic                                      |
 
 Target usulan: LCP <=2,5 detik pada perangkat/jaringan representatif, interaksi composer responsif, ukur bundle dan render history panjang. Ini target desain, bukan hasil benchmark. Jangan mengklaim SLA atau keamanan production tanpa bukti.
 
 ## 14. Roadmap & progress tracker
 
-Backend berdasarkan checkpoint akhir PRD: Phase 0–7 implementasi tersedia; Phase 8 implementasi lokal tersedia, integrasi Cloudinary asli dan recovery aset masih terbuka. Catatan akhir mencatat 38/38 E2E dan 30/30 unit backend lulus; hasil tersebut dilaporkan dalam dokumen sumber, bukan test frontend atau audit ulang. Bagian awal dokumen backend masih mengandung status historis; gunakan checkpoint akhir untuk rencana integrasi.
+Backend Phase 0–8 tersedia, termasuk group chat, media, message search, notification inbox dan adapter Socket.IO opsional. Integrasi frontend mencakup Group Info/avatar dan baca foto bersama pada Contact Info. Pengiriman lampiran dari composer serta inbox notifikasi masih berada di roadmap frontend. Verifikasi Cloudinary asli, recovery aset, dan staging tetap terbuka.
 
-### FE Phase 0 — Setup & contract audit (NEXT)
+### FE Phase 0 — Setup & contract audit (COMPLETED)
 
 - [x] Inspect apps/web, package.json, AGENTS.md, backend docs-json, auth DTO/controllers, docs/progress.txt
 - [x] Konfirmasi nama produk, port, prefix, cookie dan CSRF contract
@@ -411,8 +383,8 @@ BFF lokal tidak meneruskan klaim IP dari browser. Konfigurasikan kredensial OAut
 - [x] Implementasi relay OAuth callback/redirect dan password recovery melalui origin BFF
 - [x] Implementasi session bootstrap, protected layout, refresh single-flight dengan Web Locks untuk koordinasi antartab, dan logout
 - [x] Siapkan skenario Auth browser E2E untuk login, pemulihan sesi, dan logout antartab
-- [x] Jalankan Auth browser E2E dengan akun development terverifikasi
-- [x] Verifikasi Google OAuth dan pengiriman OTP/recovery dengan layanan development
+- [ ] Jalankan Auth browser E2E dengan akun development terverifikasi
+- [ ] Verifikasi Google OAuth dan pengiriman OTP/recovery dengan layanan development
 
 **Implementasi Phase 1.** Layar login, registrasi, verifikasi OTP, resend, dan recovery memakai Axios melalui `/api/auth`. Pemulihan sesi memakai satu promise per tab. Browser dengan Web Locks mengoordinasikan rotasi refresh antartab dan mengecek sesi lagi setelah mendapat lock. Request resource yang mendapat HTTP 401 dapat dicoba sekali setelah sesi dipulihkan. Login, registrasi, dan refresh tidak masuk interceptor tersebut. Penolakan sesi definitif dan logout membersihkan query cache pada protected layout. Logout disinkronkan antartab lewat event storage yang hanya membawa penanda, tanpa token.
 
@@ -425,7 +397,7 @@ BFF lokal tidak meneruskan klaim IP dari browser. Konfigurasikan kredensial OAut
 - [x] Create/open DIRECT, conversation list dan detail
 - [x] Responsive chat shell, empty/loading/error states
 
-**Implementasi Phase 2.** `/search` mencari nama mulai dari dua karakter dengan debounce 300 ms, membatalkan request lama, dan memuat halaman berikutnya lewat cursor server. Hasil hanya memakai profil publik. Alur DIRECT membuka ID percakapan dari respons 200 atau 201. Daftar tetap di `/chats`, sedangkan detail di `/chat/[id]`. Daftar menampilkan preview, waktu, dan unread dari server. Detail memeriksa akses ulang sebelum menampilkan data. Mobile dan tablet memakai satu panel, desktop menampilkan daftar dan detail berdampingan. History, composer, dan realtime mengikuti Phase 3.
+**Implementasi Phase 2.** `/search` mencari username mulai dari dua karakter dengan debounce 300 ms, membatalkan request lama, dan mempertahankan cursor pagination untuk hasil user. Daftar `/chats` memuat percakapan berikutnya otomatis saat sentinel mendekati viewport; tidak ada tombol Load more untuk chat. API tetap memakai `limit` dan `cursor` agar hasil dimuat bertahap. Alur DIRECT membuka ID percakapan dari respons 200 atau 201. Detail berada di `/chat/[id]`, memeriksa akses ulang sebelum menampilkan data, dan menampilkan preview, waktu, serta unread dari server pada daftar. Mobile/tablet memakai satu panel; desktop menampilkan daftar dan detail berdampingan. History, composer, dan realtime mengikuti Phase 3.
 
 **Verifikasi 9 Desember 2026.** `pnpm --filter web test:phase2:contract` lulus 2/2 dengan upstream mock. `pnpm --filter web test:phase2:browser` lulus di Chrome dengan API simulasi untuk FT08, FT09, FT18, reload, back navigation, dan layout 360/768/1280 px. Dua tes E2E backend terarah lulus pada PostgreSQL dan Redis terisolasi, termasuk pencarian profil publik, DIRECT satu ID ketika dua akun membuka chat bersamaan, dan 404 untuk nonmember. Uji Chrome memakai respons simulasi, sementara otorisasi dan konkurensi diverifikasi lewat E2E backend.
 
@@ -460,13 +432,36 @@ Penanda baca dikirim melalui BFF untuk pesan yang terlihat pada tab aktif. Event
 
 ### FE Phase 5 — Group chat
 
-- [ ] Create group, rename, members, role/transfer/leave
-- [ ] Membership revoked, rejoin visibility, cache purge
-- [ ] Group E2E permission boundary
+- [x] Create group, rename, members, role dan leave
+- [x] Membership revoked, rejoin visibility, cache purge
+- [x] Group E2E permission boundary
+- [x] Group Info panel, sheet aksi anggota, Contact Info, dan konfirmasi
+- [x] Group avatar preview/upload melalui BFF dan Cloudinary lifecycle existing
+
+**Implementasi.** Tombol `New group` di `/chats` memakai pencarian username terverifikasi dengan prefix, debounce 300 ms, cursor pagination, dan pembatalan request. Pembuat menjadi ADMIN. Detail grup di `/chat/[id]` memakai `myRole` untuk menampilkan aksi ADMIN atau MEMBER. Semua anggota dapat keluar. Admin terakhir mendapat informasi bahwa anggota lain akan dipromosikan bila masih ada anggota yang tersisa. Aksi grup lewat BFF same-origin dengan cookie sesi dan CSRF, dan izin setiap mutasi diperiksa di API. Thread grup memakai composer dan riwayat chat yang sudah tersedia serta menampilkan nama pengirim. Presence dan pencarian dari dalam thread tetap untuk chat langsung.
+
+`group:updated` memuat ulang daftar dan detail. Saat akses dicabut, frontend membatalkan fetch, membersihkan detail, riwayat, preview, draft dan pesan pending, lalu menutup akses ke thread. Saat bergabung kembali, client memvalidasi detail terbaru, membuka room baru, dan menerapkan `joinedAfterSequence`. `membershipJoinedAt` membedakan periode keanggotaan ketika sequence tetap sama, termasuk saat reconnect setelah event pencabutan terlewat.
+
+Group Info dibuka dari tombol header yang mencakup avatar dan nama. Panel responsif menampilkan data anggota publik termasuk username dan role; setiap anggota dapat membuka Contact Info. Admin dapat rename, mencari anggota melalui modal username, mengunggah avatar, mempromosikan/mendemosikan admin lain atau mengeluarkan anggota. Perubahan nama memperbarui cache detail dan seluruh halaman daftar secara langsung setelah server mengonfirmasi, lalu refetch untuk konsistensi. Perubahan role, removal dan exit dikonfirmasi sebelum dikirim. Pemilihan avatar membuka crop dialog yang dapat digeser/di-zoom; hasil crop 512×512 JPEG diunggah sebelum disimpan. File awal dibatasi ke JPEG/PNG/WebP hingga 2 MiB; upload menampilkan preview/progress/error/retry dan memakai `PATCH /api/conversations/:id/avatar`. Next.js BFF meneruskan multipart ke NestJS dengan cookie access, Origin dan CSRF. NestJS memvalidasi admin aktif, konten file dan membership kembali sebelum commit; perubahan asset lama/baru atomik di DB, cleanup memakai worker media existing. Event `group:updated` memuat ulang detail dan daftar bagi anggota aktif.
+
+**Verifikasi 10 Desember 2026.** Lint, typecheck, build web/API, 31/31 unit test API, 43/43 E2E API, 1/1 smoke startup API, dan 10/10 tes kontrak frontend lulus. Smoke Chrome Phase 2 lulus dengan API simulasi. Smoke Chrome Phase 3–5 lulus melalui gateway lokal, NestJS, PostgreSQL, dan Redis terisolasi. FT23 memverifikasi dua admin aktif, perubahan role dari UI, penolakan mutasi oleh MEMBER, serta sinkronisasi promosi otomatis setelah admin terakhir keluar. FT24 memverifikasi pembersihan pada dua sesi dan penolakan respons riwayat terlambat. FT25 mencakup reconnect dengan sequence yang sama, batas riwayat saat bergabung kembali, dan pesan baru lewat Socket.IO. Regresi chat langsung mencakup reconnect, unread, typing, presence, edit/hapus, dan pencarian. Upload di browser mengikuti Phase 6. Alur Google pada E2E API menggunakan provider simulasi.
+
+**Verifikasi Group Info/avatar, 10 Desember 2026.** `pnpm --filter web lint`, `pnpm --filter web typecheck`, `pnpm --filter web build`, `pnpm --filter api build`, dan typecheck API lulus. Seluruh unit test API lulus 34/34 (11 suite), termasuk 3 tes baru otorisasi avatar admin, revalidasi membership setelah upload, serta aktivasi/retire asset atomik. Kontrak BFF frontend lulus 5/5, termasuk relay multipart avatar, CSRF, method, ID dan Content-Type; Prisma schema valid. Skenario E2E API upload avatar grup dengan Cloudinary mock dan browser Phase 5 diperbarui, tetapi belum dijalankan: environment ini tidak menyediakan URL DB/Redis uji terisolasi maupun tiga akun browser E2E. Upload Cloudinary nyata juga belum diverifikasi.
+
+**Verifikasi Group Info rename/crop, 10 Desember 2026.** `pnpm lint`, `pnpm --filter web exec tsc --noEmit`, lint file frontend terkait, `pnpm build`, dan kontrak Phase 2 frontend lulus (5/5). Smoke browser Phase 5 kini memeriksa rename langsung dan memastikan crop menghasilkan JPEG sebelum multipart upload, tetapi belum dijalankan karena tiga akun uji belum dikonfigurasi pada environment ini. Upload Cloudinary nyata tetap belum diverifikasi.
+
+**Verifikasi sheet anggota dan Contact Info, 10 Desember 2026.** Lint, typecheck, build, 11/11 tes kontrak frontend, 34/34 unit test API, dan 43/43 E2E API lulus. Smoke Chrome Phase 5 pada gateway lokal dengan PostgreSQL dan Redis terisolasi memeriksa posisi sheet, akses keyboard dan pengembalian fokus, pembatasan aksi ADMIN, data kontak publik, penanganan kegagalan Message, pemakaian ulang chat langsung, serta pencabutan akses dan riwayat grup. Smoke Chrome Phase 2 menguji regresi chat langsung dan pencarian pesan dengan API simulasi. Upload avatar menggunakan simulasi pada pengujian ini.
+
+**Verifikasi Contact Info responsif, 10 Desember 2026.** Typecheck web dan API, lint file frontend/API terkait, build web dan API, serta 34/34 unit test API lulus. Kontrak BFF Phase 3 lulus 7/7 untuk shared content dan foto privat. Smoke browser yang memeriksa layout desktop dan galeri foto/tautan tidak dijalankan pada putaran ini karena tiga akun E2E belum dikonfigurasi.
+
+**Verifikasi lanjutan, 10 Desember 2026.** Daftar chat tanpa tombol Load more dimuat otomatis melalui cursor saat sentinel terlihat; `pnpm --filter web test:phase2:browser`, lint, typecheck dan build frontend lulus. Tes service percakapan API yang ditargetkan lulus 5/5 dan kontrak BFF lulus 5/5. Investigasi GET `/api/conversations?limit=20` menemukan migration `20261210120600_group_admin_roles` dan `20261210130800_group_avatar` belum diterapkan pada database development lokal; keduanya sudah di-deploy ke database `chatly`, dan `prisma migrate status` melaporkan schema up to date (15 migration). Ini bukan pengganti pengujian endpoint dengan sesi terautentikasi atau E2E pada database terisolasi.
+
+Ulangi dengan `pnpm --filter web test:phase5:browser` dan tiga akun uji terverifikasi melalui `CHATLY_E2E_EMAIL_A`, `CHATLY_E2E_EMAIL_B`, dan `CHATLY_E2E_EMAIL_C`. Gunakan password bersama dari `CHATLY_E2E_PASSWORD` dan gateway lokal dari `CHATLY_E2E_ORIGIN`.
 
 ### FE Phase 6 — Media and advanced features
 
 - [x] Implementasi avatar upload pada profil
+- [x] Implementasi avatar upload pada grup
 - [ ] Private image attachment upload/read/retry
 - [ ] Message search, notification inbox
 - [ ] Cloudinary real smoke bersama backend (bila layanan development tersedia)
@@ -480,7 +475,7 @@ Penanda baca dikirim melalui BFF untuk pesan yang terlihat pada tab aktif. Event
 
 ## 15. Testing plan
 
-Gunakan test environment terisolasi, mock email dan media pada CI, browser E2E dengan dua user/context berbeda; jangan menggunakan akun atau DB produksi. Semua actual result awal: **belum diuji**. Perbarui dengan command, tanggal, konfigurasi dan hasil nyata.
+Gunakan test environment terisolasi, mock email dan media pada CI, browser E2E dengan dua user/context berbeda; jangan menggunakan akun atau DB produksi. Catat command, tanggal, konfigurasi, hasil aktual dan blocker pada fase terkait; hasil pengujian terdahulu tidak menyatakan pengujian yang belum dijalankan pada perubahan terbaru.
 
 | ID   | Skenario                                        | Expected result                                                                |
 | ---- | ----------------------------------------------- | ------------------------------------------------------------------------------ |
@@ -491,8 +486,8 @@ Gunakan test environment terisolasi, mock email dan media pada CI, browser E2E d
 | FT05 | Banyak 401 bersamaan                            | Satu refresh per tab, retry sekali                                             |
 | FT06 | Dua tab refresh bersamaan                       | Tidak ada rotation race yang merusak sesi                                      |
 | FT07 | Refresh ditolak/logout                          | Socket berhenti, cache bersih, login                                           |
-| FT08 | Search user cepat                               | Hanya hasil query terbaru, cursor benar                                        |
-| FT09 | Create DIRECT dua arah                          | ID sama, satu chat                                                             |
+| FT08 | Search user cepat                               | Hanya hasil query terbaru, cursor user search benar                            |
+| FT09 | Create DIRECT dua arah                          | ID sama, satu chat; daftar chat memuat percakapan berikutnya otomatis saat scroll |
 | FT10 | History pagination                              | Tidak duplikat, scroll stabil                                                  |
 | FT11 | A mengirim B online                             | Satu bubble masing-masing, ACK benar                                           |
 | FT12 | ACK timeout dan retry                           | UUID tetap sama, satu pesan                                                    |
@@ -506,7 +501,7 @@ Gunakan test environment terisolasi, mock email dan media pada CI, browser E2E d
 | FT20 | Read pointer terlambat                          | Pointer tidak mundur, unread benar                                             |
 | FT21 | Typing dan disconnect                           | Indikator hilang, tidak stuck                                                  |
 | FT22 | Presence multi-device                           | Status mengikuti server, tidak salah offline                                   |
-| FT23 | Group OWNER/ADMIN/MEMBER                        | Aksi UI sesuai role; API tetap memvalidasi                                     |
+| FT23 | Group ADMIN/MEMBER                             | Aksi UI sesuai role, API memvalidasi, dan promosi saat admin terakhir keluar tersinkron lewat Socket.IO |
 | FT24 | Group revoke saat fetch/upload                  | Cache dan response terlambat dibuang                                           |
 | FT25 | Group rejoin                                    | History lama tidak muncul                                                      |
 | FT26 | Avatar dan image valid                          | Upload berhasil sesuai kontrak                                                 |
@@ -530,6 +525,7 @@ Gunakan test environment terisolasi, mock email dan media pada CI, browser E2E d
 | FT44 | Proxy socket upgrade/polling/expiry             | Cookie access benar, refresh tidak terkirim, auto-reconnect/resync, tanpa banner |
 | FT45 | SSR dan shared cache lintas akun                | Tidak ada data privat bocor; refresh cookie sampai browser                     |
 | FT46 | Upstream timeout dan error                      | Error aman, tidak expose alamat internal atau retry mutasi tanpa kontrol       |
+| FT47 | Group Info dan avatar grup                       | Info anggota/role benar, perubahan admin terkonfirmasi, upload valid tersinkron tanpa reload; member ditolak oleh API |
 
 ## 16. Definition of Done
 
@@ -545,10 +541,14 @@ P0 gate: dua browser context terautentikasi menemukan satu sama lain, membuka sa
 
 Baca `PRD backend terbaru` dan `prd-frontend.md`. Periksa `apps/web` dan kontrak aktual `apps/api` tanpa mengubah backend. Lanjutkan satu fase frontend berikutnya sesuai roadmap. Pertahankan stack existing. Local development menjalankan Next.js dan NestJS langsung serta memakai PostgreSQL dan Redis yang sudah tersedia. Wajib BFF untuk semua REST/auth/media melalui Next.js Route Handlers dan server-only upstream client; Socket.IO melalui local same-origin proxy dengan WebSocket upgrade. Jangan menggunakan NEXT_PUBLIC_API_URL/NEXT_PUBLIC_SOCKET_URL atau mengekspos URL internal NestJS ke browser. Pertahankan cookie-based auth dan kontrak backend; audit Set-Cookie, CSRF, OAuth callback dan private media. Jangan membuat atau mengubah Docker, Dockerfile, Docker Compose, konfigurasi infrastruktur, atau deployment production tanpa instruksi eksplisit. Hindari overengineering; laporkan perubahan konfigurasi backend yang diperlukan sebelum mengubahnya. Jalankan lint, typecheck, build dan test yang relevan. Catat hasil aktual dan blocker pada PRD. Jangan menganggap fitur selesai sebelum diuji dan jangan melanjutkan fase berikutnya tanpa persetujuan.
 
-**Checkpoint awal:** FE Phase 0. Belum ada inspeksi source frontend atau pengujian frontend dalam penyusunan dokumen ini.
+**Checkpoint awal dokumen:** FE Phase 0. Catatan ini merupakan histori saat PRD pertama disusun dan sudah digantikan oleh laporan implementasi/verifikasi per fase.
 
 ## 18. Changelog
 
 - v1.1: BFF wajib untuk seluruh layar, REST/auth/media, gateway same-origin Socket.IO, private NestJS, cookie relay, OAuth callback dan pengujian isolasi. Menggantikan keputusan v1.0 akses langsung browser ke NestJS. Fitur dan checkpoint frontend tetap; belum ada implementasi/pengujian baru.
 - v1.2: Scope dibatasi ke local development dengan Next.js dan NestJS langsung serta PostgreSQL/Redis yang sudah tersedia. Menetapkan BFF REST dan local same-origin proxy Socket.IO; mengeluarkan Docker, Dockerfile, Docker Compose, konfigurasi infrastruktur dan deployment production dari scope.
 - v1.3: `pnpm dev` menyalakan local Socket.IO gateway dan konfigurasi origin diselaraskan ke `localhost:8080`. Reconnect Socket.IO berjalan otomatis tanpa batas di background; UI tidak menampilkan banner atau tombol reconnect.
+- v1.4: Implementasi Group Info responsif, Contact Info dan member actions dengan konfirmasi; avatar grup memakai BFF, upload Cloudinary existing, sinkronisasi Socket.IO dan lifecycle asset. Catat verifikasi lokal 10 Desember 2026; browser E2E serta Cloudinary nyata masih belum diverifikasi.
+- v1.5: Daftar chat memakai infinite scroll tanpa tombol Load more. Endpoint tetap menggunakan cursor untuk fetch bertahap; user search tetap cursor-paginated. Memperbarui peta route/struktur frontend, status integrasi attachment/notifikasi, dan hasil verifikasi lokal terbaru.
+- v1.6: Rename grup langsung memperbarui cache detail dan daftar setelah sukses; avatar grup memakai crop dialog bersama profil sebelum upload, dengan hasil JPEG 512×512. Memperbarui smoke Phase 5; browser E2E avatar/rename belum dijalankan.
+- v1.7: Contact Info tersedia dari header chat langsung dan sheet anggota grup. Shared content menampilkan foto privat dan tautan chat langsung dengan pagination, refresh Socket.IO, serta panel kanan desktop/sheet mobile; file umum dan video tetap di luar scope.

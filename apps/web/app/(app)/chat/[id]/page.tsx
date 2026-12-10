@@ -14,11 +14,14 @@ import {
   conversationTitle,
   type Conversation as ConversationDetails,
 } from '@/lib/conversation-api';
-import { useMessageThread } from '@/lib/use-message-thread';
+import { isConversationUnavailable, useMessageThread } from '@/lib/use-message-thread';
 import { ProtectedPage, useActiveProfile } from '@/components/auth-gate';
 import { Avatar } from '@/components/avatar';
 import { BackLink } from '@/components/back-link';
+import { useChatSocket } from '@/components/chat-socket';
 import { ConversationShell } from '@/components/conversation-shell';
+import { GroupInfo } from '@/components/group-dialogs';
+import { DirectContactInfo } from '@/components/contact-profile';
 import { MessageThread } from '@/components/message-thread';
 import { MessageSearch } from '@/components/message-search';
 import { ErrorAlert } from '@/components/error-alert';
@@ -30,12 +33,19 @@ const formatLastSeen = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium',
 
 function Conversation({ id }: { id: string }) {
   const { profile } = useActiveProfile();
+  const { membershipVersions, revokeGroup } = useChatSocket();
+  const version = membershipVersions.get(id) ?? 0;
   const detail = useQuery({
-    queryKey: conversationKeys.detail(profile.id, id),
+    queryKey: conversationKeys.detail(profile.id, id, version),
     queryFn: ({ signal }) => conversationApi.detail(id, signal),
     refetchOnMount: 'always',
     gcTime: 0,
   });
+
+  const groupAccessLost = detail.data?.type === 'GROUP' && isConversationUnavailable(detail.error);
+  useEffect(() => {
+    if (groupAccessLost) revokeGroup(id);
+  }, [groupAccessLost, id, revokeGroup]);
 
   if (detail.isError) {
     const unavailable =
@@ -66,19 +76,24 @@ function Conversation({ id }: { id: string }) {
   }
 
   return <ActiveConversation
-    key={`${id}:${conversationHistoryStart(detail.data)}`}
+    key={`${id}:${version}:${conversationHistoryStart(detail.data)}:${detail.data.membershipJoinedAt ?? ''}`}
     conversation={detail.data}
     accountId={profile.id}
+    version={version}
   />;
 }
 
-function ActiveConversation({ conversation, accountId }: { conversation: ConversationDetails; accountId: string }) {
+function ActiveConversation({ conversation, accountId, version }: {
+  conversation: ConversationDetails; accountId: string; version: number;
+}) {
   const id = conversation.id;
+  const isGroup = conversation.type === 'GROUP';
   const membershipStart = conversationHistoryStart(conversation);
   const peerId = conversation.type === 'DIRECT'
     ? conversation.participants.find(({ id }) => id !== accountId)?.id
     : undefined;
-  const thread = useMessageThread(accountId, id, membershipStart, conversation.readPointers ?? [], peerId);
+  const thread = useMessageThread(accountId, id, membershipStart, conversation.readPointers ?? [], peerId,
+    isGroup ? { joinedAt: conversation.membershipJoinedAt, version } : undefined);
   const [searchOpen, setSearchOpen] = useState(false);
   const [jump, setJump] = useState<{ id: string }>();
   const searchButton = useRef<HTMLButtonElement>(null);
@@ -116,6 +131,7 @@ function ActiveConversation({ conversation, accountId }: { conversation: Convers
     );
   }
   const { name, photo } = conversationTitle(conversation, accountId);
+  const peer = conversation.participants.find(({ id }) => id === peerId);
   const presence = thread.presence;
   const activity = thread.isTyping ? (peerId ? 'Typing…' : 'Someone is typing…') :
     presence?.status === 'online' ? 'Online' :
@@ -125,11 +141,17 @@ function ActiveConversation({ conversation, accountId }: { conversation: Convers
     <ConversationShell selectedId={id}>
       <header className="conversation-header">
         <BackLink />
-        <Avatar name={name} photo={avatarUrl(photo)} size={40} />
-        <div className="min-w-0 flex-1">
-          <h1 className="truncate font-semibold">{name}</h1>
-          <p role="status" className="truncate empty:hidden" data-chat-activity>{activity}</p>
-        </div>
+        {isGroup ? <GroupInfo conversation={conversation} /> : peer ? (
+          <DirectContactInfo accountId={accountId} contact={peer} activity={activity} />
+        ) : (
+        <>
+          <Avatar name={name} photo={avatarUrl(photo)} size={40} />
+          <div className="min-w-0 flex-1">
+            <h1 className="truncate font-semibold">{name}</h1>
+            <p role="status" className="truncate empty:hidden" data-chat-activity>{activity}</p>
+          </div>
+        </>
+        )}
         {conversation.type === 'DIRECT' && (
           <Button ref={searchButton} type="button" variant="ghost" size="icon" className="icon-button me-2"
             aria-label={searchOpen ? 'Close message search' : 'Search in chat'} aria-expanded={searchOpen}
@@ -141,7 +163,8 @@ function ActiveConversation({ conversation, accountId }: { conversation: Convers
       </header>
       <div className="relative flex min-h-0 flex-1 flex-col">
         <div inert={searchOpen} className="flex min-h-0 flex-1 flex-col">
-          <MessageThread thread={thread} accountId={accountId} jump={jump} searchOpen={searchOpen} />
+          <MessageThread thread={thread} accountId={accountId} jump={jump} searchOpen={searchOpen}
+            groupMembers={isGroup ? conversation.participants : undefined} />
         </div>
         {searchOpen && (
           <MessageSearch conversationId={id} accountId={accountId} membershipStart={membershipStart}
@@ -153,7 +176,7 @@ function ActiveConversation({ conversation, accountId }: { conversation: Convers
 }
 
 function ChatRoute({ params }: { params: Promise<{ id: string }> }) {
-  const { id } = use(params);
+  const id = use(params).id.toLowerCase();
   return <Conversation key={id} id={id} />;
 }
 

@@ -4,11 +4,12 @@ import {
   ArrayMaxSize,
   ArrayUnique,
   IsArray,
-  IsIn,
+  IsEnum,
   IsString,
   IsUUID,
   Length,
 } from 'class-validator';
+import { ConversationRole } from '../../../generated/prisma/enums';
 
 export const maxGroupMembers = 100;
 
@@ -38,7 +39,7 @@ export class GroupUserDto {
 }
 
 export class GroupRoleDto {
-  @ApiProperty({ enum: ['ADMIN', 'MEMBER'] })
-  @IsIn(['ADMIN', 'MEMBER'])
-  role!: 'ADMIN' | 'MEMBER';
+  @ApiProperty({ enum: ConversationRole })
+  @IsEnum(ConversationRole)
+  role!: ConversationRole;
 }

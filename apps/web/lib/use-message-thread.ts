@@ -1,6 +1,6 @@
 'use client';
 
-import { infiniteQueryOptions, useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
+import { infiniteQueryOptions, isCancelledError, useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useChatSocket } from '@/components/chat-socket';
 import { AuthError } from './auth-api';
@@ -18,12 +18,12 @@ export function isConversationUnavailable(error: unknown) {
   return error instanceof AuthError && [403, 404].includes(error.status);
 }
 
-function historyKey(accountId: string, id: string, membershipStart: string) {
-  return [...conversationKeys.messages(accountId, id), membershipStart] as const;
+function historyKey(accountId: string, id: string, historyScope: string) {
+  return [...conversationKeys.messages(accountId, id), historyScope] as const;
 }
 
-function historyOptions(accountId: string, id: string, membershipStart: string, before?: string) {
-  const key = historyKey(accountId, id, membershipStart);
+function historyOptions(accountId: string, id: string, historyScope: string, before?: string) {
+  const key = historyKey(accountId, id, historyScope);
   return infiniteQueryOptions({
     queryKey: before ? [...key, 'before', before] as const : key,
     initialPageParam: before,
@@ -35,8 +35,18 @@ function historyOptions(accountId: string, id: string, membershipStart: string, 
   });
 }
 
-export function useMessageThread(accountId: string, id: string, membershipStart: string, serverPointers: readonly ReadPointer[], peerId?: string) {
-  const { socket, connection, queueRoom } = useChatSocket();
+export function useMessageThread(
+  accountId: string,
+  id: string,
+  membershipStart: string,
+  serverPointers: readonly ReadPointer[],
+  peerId?: string,
+  group?: { joinedAt?: string; version: number },
+) {
+  const { socket, connection, queueRoom, revokeGroup } = useChatSocket();
+  const version = group?.version;
+  const joinedAt = group?.joinedAt;
+  const historyScope = version === undefined ? membershipStart : `${membershipStart}:${joinedAt ?? ''}:${version}`;
   const queryClient = useQueryClient();
   const [live, setLive] = useState<ChatMessage[]>([]);
   const [hiddenIds, setHiddenIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -57,7 +67,7 @@ export function useMessageThread(accountId: string, id: string, membershipStart:
   const inFlight = useRef(new Set<string>());
   const before = historyWindow?.before;
   const history = useInfiniteQuery({
-    ...historyOptions(accountId, id, membershipStart, before),
+    ...historyOptions(accountId, id, historyScope, before),
     enabled: !denied,
     initialData: historyWindow && { pages: [historyWindow.page], pageParams: [before] },
     refetchOnMount: !historyWindow,
@@ -65,6 +75,11 @@ export function useMessageThread(accountId: string, id: string, membershipStart:
   const unavailable = denied || isConversationUnavailable(history.error);
   const connectedRoom = !unavailable && connection === 'online' && socket.id === joinedId ? joinedId : undefined;
   const activity = useChatActivity(id, connectedRoom, peerId);
+  const historyAccessLost = version !== undefined && isConversationUnavailable(history.error);
+
+  useEffect(() => {
+    if (historyAccessLost) revokeGroup(id);
+  }, [historyAccessLost, id, revokeGroup]);
 
   useEffect(() => {
     earliestLive.current = live[0]?.sequence;
@@ -106,10 +121,10 @@ export function useMessageThread(accountId: string, id: string, membershipStart:
   }, [accountId, id, rememberHidden, socket]);
 
   useEffect(() => {
-    if (connection !== 'online' || !socket.id || denied) return;
+    if (connection !== 'online' || !socket.id || unavailable || !lifetime.current) return;
     const socketId = socket.id;
     const controller = new AbortController();
-    const { signal } = controller;
+    const signal = AbortSignal.any([controller.signal, lifetime.current.signal]);
     const buffered: ChatMessage[] = [];
     let synced = false;
 
@@ -131,7 +146,7 @@ export function useMessageThread(accountId: string, id: string, membershipStart:
     }
 
     async function catchUp() {
-      const pages = await queryClient.ensureInfiniteQueryData(historyOptions(accountId, id, membershipStart));
+      const pages = await queryClient.ensureInfiniteQueryData(historyOptions(accountId, id, historyScope));
       if (signal.aborted) return;
 
       const loaded = pages.pages.flatMap(({ items }) => items);
@@ -163,7 +178,7 @@ export function useMessageThread(accountId: string, id: string, membershipStart:
       confirmedSequence.current = confirmed;
       synced = true;
       accept(buffered.splice(0));
-      void queryClient.invalidateQueries({ queryKey: [...historyKey(accountId, id, membershipStart), 'before'] });
+      void queryClient.invalidateQueries({ queryKey: [...historyKey(accountId, id, historyScope), 'before'] });
       setSyncError('');
     }
 
@@ -173,12 +188,20 @@ export function useMessageThread(accountId: string, id: string, membershipStart:
     queueRoom(async () => {
       if (signal.aborted || socket.id !== socketId) return;
       try {
-        if (confirmedSequence.current !== null) {
-          const detail = await queryClient.fetchQuery({
-            queryKey: conversationKeys.detail(accountId, id),
-            queryFn: ({ signal: detailSignal }) => conversationApi.detail(id, detailSignal),
-          });
-          if (signal.aborted || socket.id !== socketId || conversationHistoryStart(detail) !== membershipStart) return;
+        if (version !== undefined || confirmedSequence.current !== null) {
+          const detailKey = conversationKeys.detail(accountId, id, version ?? 0);
+          const detail = version === undefined
+            ? await queryClient.fetchQuery({
+              queryKey: detailKey,
+              queryFn: ({ signal }) => conversationApi.detail(id, signal),
+            })
+            : await conversationApi.detail(id, signal);
+          if (signal.aborted || socket.id !== socketId) return;
+          if (conversationHistoryStart(detail) !== membershipStart ||
+            (version !== undefined && detail.membershipJoinedAt !== joinedAt)) {
+            void queryClient.invalidateQueries({ queryKey: detailKey });
+            return;
+          }
         }
         const ack = await socket.timeout(10_000).emitWithAck('conversation:join', { conversationId: id });
         if (!ack.success) {
@@ -197,12 +220,13 @@ export function useMessageThread(accountId: string, id: string, membershipStart:
     });
 
     function handleSyncError(error: unknown) {
-      if (signal.aborted) return;
+      if (signal.aborted || isCancelledError(error)) return;
       if (isConversationUnavailable(error)) {
         lifetime.current?.abort();
         setDenied(true);
         setLive([]);
         setOutgoing([]);
+        if (version !== undefined) revokeGroup(id);
       } else {
         setSyncError(error instanceof Error ? error.message : 'Could not sync messages. Try again.');
       }
@@ -220,7 +244,7 @@ export function useMessageThread(accountId: string, id: string, membershipStart:
         }
       });
     };
-  }, [accountId, connection, denied, id, membershipStart, queryClient, queueRoom, rememberHidden, socket, syncAttempt]);
+  }, [accountId, connection, historyScope, id, joinedAt, membershipStart, queryClient, queueRoom, rememberHidden, revokeGroup, socket, syncAttempt, unavailable, version]);
 
   async function send(payload: TextPayload) {
     const signal = lifetime.current?.signal;
@@ -259,6 +283,7 @@ export function useMessageThread(accountId: string, id: string, membershipStart:
         setDenied(true);
         setLive([]);
         setOutgoing([]);
+        if (version !== undefined) revokeGroup(id);
         return;
       }
       const message = error instanceof AuthError
@@ -343,6 +368,7 @@ export function useMessageThread(accountId: string, id: string, membershipStart:
   const oldestLoaded = history.hasNextPage ? loadedPages.at(-1)?.items.at(-1)?.sequence : undefined;
   const merged = mergeMessages(...loadedPages.map(({ items }) => items), live);
   const messages = merged.filter(({ id, sequence }) => !hiddenIds.has(id) &&
+    (version === undefined || compareSequence(sequence, membershipStart) > 0) &&
     (!oldestLoaded || compareSequence(sequence, oldestLoaded) >= 0) &&
     (!before || compareSequence(sequence, before) < 0));
   const ownIds = new Set(

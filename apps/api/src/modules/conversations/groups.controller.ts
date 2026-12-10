@@ -10,12 +10,23 @@ import {
   Patch,
   Post,
   Req,
+  UploadedFile,
+  UseInterceptors,
   UseGuards,
   UsePipes,
   ValidationPipe,
 } from '@nestjs/common';
-import { ApiCookieAuth, ApiHeader, ApiOperation } from '@nestjs/swagger';
+import {
+  ApiConflictResponse,
+  ApiBody,
+  ApiCookieAuth,
+  ApiConsumes,
+  ApiHeader,
+  ApiOperation,
+} from '@nestjs/swagger';
+import { FileInterceptor } from '@nestjs/platform-express';
 import type { Request } from 'express';
+import { avatarMaxBytes } from '../../infrastructure/storage/image-storage.service';
 import { ACCESS_COOKIE } from '../auth/auth-cookies';
 import { AccessTokenGuard } from '../auth/guards/access-token.guard';
 import { SessionCsrfGuard } from '../auth/guards/session-csrf.guard';
@@ -79,6 +90,35 @@ export class GroupsController {
     return { success: true, data };
   }
 
+  @Patch(':id/avatar')
+  @Header('Cache-Control', 'no-store')
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: { fileSize: avatarMaxBytes, files: 1, fields: 0 },
+    }),
+  )
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['file'],
+      properties: { file: { type: 'string', format: 'binary' } },
+    },
+  })
+  @ApiOperation({ summary: 'Replace a group avatar as an admin' })
+  async updateAvatar(
+    @Req() request: AuthenticatedRequest,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @UploadedFile() file?: Express.Multer.File,
+  ) {
+    const data = await this.groups.changeAvatar(
+      id,
+      request.user.profile.id,
+      file,
+    );
+    return { success: true, data };
+  }
+
   @Post(':id/members')
   @Header('Cache-Control', 'no-store')
   @HttpCode(HttpStatus.OK)
@@ -113,6 +153,9 @@ export class GroupsController {
   @Patch(':id/members/:userId')
   @Header('Cache-Control', 'no-store')
   @ApiOperation({ summary: 'Promote or demote a group admin' })
+  @ApiConflictResponse({
+    description: 'The group must have at least one admin',
+  })
   async setRole(
     @Req() request: AuthenticatedRequest,
     @Param('id', new ParseUUIDPipe()) id: string,
@@ -130,29 +173,15 @@ export class GroupsController {
   @Post(':id/leave')
   @Header('Cache-Control', 'no-store')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Leave a group conversation' })
+  @ApiOperation({
+    summary: 'Leave a group and promote a remaining member if needed',
+  })
   async leave(
     @Req() request: AuthenticatedRequest,
     @Param('id', new ParseUUIDPipe()) id: string,
   ) {
     const data = await this.groups.change(id, request.user.profile.id, {
       kind: 'leave',
-    });
-    return { success: true, data };
-  }
-
-  @Post(':id/transfer-ownership')
-  @Header('Cache-Control', 'no-store')
-  @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Transfer ownership to an active group member' })
-  async transfer(
-    @Req() request: AuthenticatedRequest,
-    @Param('id', new ParseUUIDPipe()) id: string,
-    @Body() dto: GroupUserDto,
-  ) {
-    const data = await this.groups.change(id, request.user.profile.id, {
-      kind: 'transfer',
-      userId: dto.userId,
     });
     return { success: true, data };
   }
