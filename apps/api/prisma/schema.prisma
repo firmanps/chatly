@@ -59,7 +59,6 @@ enum ConversationType {
 enum ConversationRole {
   MEMBER
   ADMIN
-  OWNER
 }
 
 enum MessageType {
@@ -107,13 +106,16 @@ model Conversation {
   type          ConversationType
   directKey     String?          @unique @map("direct_key") @db.Text
   name          String?          @db.Text
+  avatar         String?          @db.Text
+  avatarAssetId  String?          @unique @map("avatar_asset_id") @db.Uuid
   lastSequence  BigInt           @default(0) @map("last_sequence")
   lastMessageAt DateTime?        @map("last_message_at") @db.Timestamptz(3)
   createdAt     DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt     DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  members  ConversationMember[]
-  messages Message[]
+  members      ConversationMember[]
+  messages     Message[]
+  avatarAsset  MediaAsset?          @relation(fields: [avatarAssetId], references: [id], onDelete: Restrict)
 
   @@index([lastMessageAt(sort: Desc), createdAt(sort: Desc), id(sort: Desc)], map: "conversations_activity_idx")
   @@map("conversations")
@@ -185,6 +187,7 @@ model MediaAsset {
   state        MediaState  @default(PENDING)
   cleanupAfter DateTime?   @map("cleanup_after") @db.Timestamptz(3)
   avatar       User?
+  conversationAvatar Conversation?
   attachment   Attachment?
 
   @@index([cleanupAfter])

@@ -23,7 +23,7 @@ export function ConversationActions({ id, name, accountId, archived, selected }:
   const client = useQueryClient();
   const router = useRouter();
   const update = useMutation({
-    mutationFn: (action: ConversationAction) => conversationApi.updateState(id, action),
+    mutationFn: (action: ConversationAction) => conversationApi.updateState(id, action, accountId),
     onSuccess: async (_result, action) => {
       setConfirm(false);
       if (selected && action === 'delete') router.replace('/chats');

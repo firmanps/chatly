@@ -23,11 +23,15 @@ export function AvatarCrop({
   onCancel,
   onConfirm,
   onRestoreFocus,
+  title = 'Crop profile photo',
+  confirmLabel = 'Save photo',
 }: {
   file: File;
   onCancel: () => void;
   onConfirm: (file: File) => void;
   onRestoreFocus: () => void;
+  title?: string;
+  confirmLabel?: string;
 }) {
   const image = useRef<HTMLImageElement>(null);
   const drag = useRef<{ id: number; start: Point; offset: Point } | null>(null);
@@ -121,7 +125,7 @@ export function AvatarCrop({
           onRestoreFocus();
         }}
       >
-        <DialogTitle>Crop profile photo</DialogTitle>
+        <DialogTitle>{title}</DialogTitle>
         <DialogDescription className="sr-only">
           Move and zoom the photo to choose what appears in your avatar.
         </DialogDescription>
@@ -230,7 +234,7 @@ export function AvatarCrop({
             disabled={!side || saving}
             onClick={saveCrop}
           >
-            Save photo
+            {confirmLabel}
           </Button>
         </DialogFooter>
       </DialogContent>

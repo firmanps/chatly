@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { relayConversations } from '../lib/server/auth-bff.ts';
+import { relayConversations, relayGroup } from '../lib/server/auth-bff.ts';
 
 const origin = 'http://localhost:8080';
 const conversationId = '4b24804e-63e4-46f2-aaa0-e8afdeabe665';
@@ -15,6 +15,76 @@ function request(query = '', options) {
     cookies: { get: (name) => ({ value: name === 'accessToken' ? 'fixture' : 'ignored' }) },
   });
 }
+
+test('group mutations relay only supported methods, IDs and authenticated same-origin requests', async (t) => {
+  const path = `/conversations/${conversationId}`;
+  const mutations = [
+    ['create', 'POST', '/conversations/group', { name: 'Group', memberIds: [recipientId] }, 201],
+    ['rename', 'PATCH', path, { name: 'Renamed' }, 200],
+    ['members', 'POST', `${path}/members`, { userId: recipientId }, 200],
+    ['member', 'PATCH', `${path}/members/${recipientId}`, { role: 'ADMIN' }, 403],
+    ['member', 'DELETE', `${path}/members/${recipientId}`, undefined, 200],
+    ['leave', 'POST', `${path}/leave`, undefined, 409],
+  ];
+  let index = 0;
+  const upstream = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const [, method, expectedPath, body, status] = mutations[index++];
+    assert.equal(url.pathname, expectedPath);
+    assert.equal(url.search, '');
+    assert.equal(options.method, method);
+    assert.equal(options.headers.get('Cookie'), 'accessToken=fixture');
+    assert.equal(options.headers.get('Origin'), origin);
+    assert.equal(options.headers.get('X-CSRF-Protection'), '1');
+    assert.deepEqual(options.body && JSON.parse(new TextDecoder().decode(options.body)), body);
+    return Response.json({ success: status < 400 }, { status });
+  });
+  const send = (method, body, csrf = '1', host = origin) => request('ignored=1', {
+    method,
+    headers: { Origin: host, 'Content-Type': 'application/json', 'X-CSRF-Protection': csrf },
+    ...(body && { body: JSON.stringify(body) }),
+  });
+  assert.equal((await relayGroup(send('POST', {}, ''), 'create')).status, 403);
+  assert.equal((await relayGroup(send('POST', {}, '1', 'https://example.test'), 'create')).status, 403);
+  assert.equal((await relayGroup(send('GET'), 'create')).status, 405);
+  assert.equal((await relayGroup(send('POST'), 'leave', 'broken')).status, 400);
+  assert.equal((await relayGroup(send('DELETE'), 'member', conversationId, 'broken')).status, 400);
+  for (const [resource, method, , body, status] of mutations) {
+    const response = await relayGroup(send(method, body), resource, conversationId, recipientId);
+    assert.equal(response.status, status);
+    assert.equal(response.headers.get('Cache-Control'), 'private, no-store');
+  }
+  assert.equal(upstream.mock.callCount(), mutations.length);
+});
+
+test('group avatar relay preserves multipart uploads and enforces its BFF boundary', async (t) => {
+  const upstream = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url.pathname, `/conversations/${conversationId}/avatar`);
+    assert.equal(options.method, 'PATCH');
+    assert.equal(options.headers.get('Cookie'), 'accessToken=fixture');
+    assert.equal(options.headers.get('Origin'), origin);
+    assert.equal(options.headers.get('X-CSRF-Protection'), '1');
+    assert.match(options.headers.get('Content-Type'), /^multipart\/form-data; boundary=/);
+    assert.match(new TextDecoder().decode(options.body), /filename="avatar\.png"/);
+    return Response.json({ success: true, data: { conversationId, avatar: 'https://cdn.test/group.webp' } });
+  });
+  const form = new FormData();
+  form.append('file', new Blob(['image bytes'], { type: 'image/png' }), 'avatar.png');
+  const upload = () => request('', {
+    method: 'PATCH',
+    headers: { Origin: origin, 'X-CSRF-Protection': '1' },
+    body: form,
+  });
+
+  assert.equal((await relayGroup(upload(), 'avatar', 'invalid')).status, 400);
+  assert.equal((await relayGroup(request('', { method: 'GET' }), 'avatar', conversationId)).status, 405);
+  assert.equal((await relayGroup(request('', {
+    method: 'PATCH',
+    headers: { Origin: origin, 'Content-Type': 'application/json', 'X-CSRF-Protection': '1' },
+    body: '{}',
+  }), 'avatar', conversationId)).status, 415);
+  assert.equal((await relayGroup(upload(), 'avatar', conversationId)).status, 200);
+  assert.equal(upstream.mock.callCount(), 1);
+});
 
 test('search and list relay only their supported parameters and the access cookie', async (t) => {
   const upstream = t.mock.method(globalThis, 'fetch', async (url, options) => {
@@ -69,7 +139,7 @@ test('conversation state uses the authenticated PATCH route and forwards the arc
     assert.equal(options.headers.get('Cookie'), 'accessToken=fixture');
     if (options.method === 'PATCH') {
       assert.equal(url.pathname, `/conversations/${conversationId}/state`);
-      assert.deepEqual(JSON.parse(new TextDecoder().decode(options.body)), { action: 'archive' });
+      assert.deepEqual(JSON.parse(new TextDecoder().decode(options.body)), { action: 'archive', accountId: recipientId });
     } else {
       assert.equal(url.searchParams.get('archived'), '1');
     }
@@ -78,7 +148,7 @@ test('conversation state uses the authenticated PATCH route and forwards the arc
   const update = (csrf) => request('', {
     method: 'PATCH',
     headers: { Origin: origin, 'Content-Type': 'application/json', 'X-CSRF-Protection': csrf },
-    body: JSON.stringify({ action: 'archive' }),
+    body: JSON.stringify({ action: 'archive', accountId: recipientId }),
   });
   assert.equal((await relayConversations(update(''), 'state', conversationId)).status, 403);
   assert.equal((await relayConversations(update('1'), 'state', 'invalid')).status, 400);

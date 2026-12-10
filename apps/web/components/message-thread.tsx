@@ -31,11 +31,13 @@ export function MessageThread({
   accountId,
   jump,
   searchOpen,
+  groupMembers,
 }: {
   thread: ReturnType<typeof useMessageThread>;
   accountId: string;
   jump?: { id: string };
   searchOpen: boolean;
+  groupMembers?: readonly { id: string; name: string }[];
 }) {
   const { history, messages, outgoing, markRead, connection, isHistorical } = thread;
   const area = useRef<HTMLDivElement>(null);
@@ -51,6 +53,7 @@ export function MessageThread({
   const [saving, setSaving] = useState(false);
   const composer = useRef<HTMLTextAreaElement>(null);
   const messagesById = new Map(messages.map((message) => [message.id, message]));
+  const groupNames = groupMembers && new Map(groupMembers.map(({ id, name }) => [id, name]));
   const reply = replyId ? messagesById.get(replyId) : undefined;
   const actionTarget = action ? messagesById.get(action.id) : undefined;
   const latest = outgoing.at(-1)?.clientMessageId ?? messages.at(-1)?.id;
@@ -244,6 +247,9 @@ export function MessageThread({
                   <li key={message.id} data-message-id={message.id} data-message-sequence={message.sequence} className={`flex ${own ? 'justify-end' : 'justify-start'}`}>
                     <div data-search-target={jump?.id === message.id ? 'true' : undefined}
                       className={`max-w-[85%] rounded-2xl px-3 py-2 text-sm ${own ? 'bg-accent text-accent-foreground' : 'bg-background text-foreground'} data-[search-target=true]:ring-2 data-[search-target=true]:ring-ring`}>
+                      {!own && groupNames && <p className="mb-1 truncate font-semibold text-[var(--accent-text)]">
+                        {groupNames.get(message.senderId) ?? 'Former member'}
+                      </p>}
                       {!message.deletedAt && message.replyTo && (
                         <ReplyPreview message={quoted} removed={Boolean(message.replyTo.deletedAt || quoted?.deletedAt)} />
                       )}
@@ -297,8 +303,8 @@ export function MessageThread({
           </main>
         </ScrollArea>
         {(showJump || isHistorical) && (
-          <Button variant="outline" className="absolute right-3 bottom-3 z-10" onClick={jumpToLatest}>
-            <ArrowDown aria-hidden="true" /> Jump to latest
+          <Button variant="outline" className="absolute right-3 bottom-3 z-10" aria-label="Jump to latest" onClick={jumpToLatest}>
+            <ArrowDown aria-hidden="true" />
           </Button>
         )}
       </div>

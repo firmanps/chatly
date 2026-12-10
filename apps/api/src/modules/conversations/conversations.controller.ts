@@ -1,5 +1,6 @@
 import {
   Body,
+  ConflictException,
   Controller,
   Get,
   Header,
@@ -38,6 +39,7 @@ import { ConversationsService } from './conversations.service';
 import { CreateDirectConversationDto } from './dto/create-direct-conversation.dto';
 import { ListConversationsDto } from './dto/list-conversations.dto';
 import { ConversationStateDto } from './dto/conversation-state.dto';
+import { SharedContentDto } from './dto/shared-content.dto';
 import { MessageEventsService } from '../messages/message-events.service';
 
 type AuthenticatedRequest = Request & { user: AccessPrincipal };
@@ -102,6 +104,27 @@ export class ConversationsController {
     };
   }
 
+  @Get('direct/:recipientId/shared')
+  @UsePipes(strictValidation)
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({
+    summary: 'List visible photos or links shared with a direct contact',
+  })
+  async sharedContent(
+    @Req() request: AuthenticatedRequest,
+    @Param('recipientId', new ParseUUIDPipe()) recipientId: string,
+    @Query() dto: SharedContentDto,
+  ) {
+    return {
+      success: true,
+      data: await this.conversations.listSharedContent(
+        request.user.profile.id,
+        recipientId,
+        dto,
+      ),
+    };
+  }
+
   @Get()
   @UsePipes(strictValidation)
   @Header('Cache-Control', 'no-store')
@@ -152,11 +175,13 @@ export class ConversationsController {
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: ConversationStateDto,
   ) {
-    const data = await this.conversations.updateState(
-      request.user.profile.id,
-      id,
-      dto.action,
-    );
+    const userId = request.user.profile.id;
+    if (dto.accountId && dto.accountId.toLowerCase() !== userId) {
+      throw new ConflictException(
+        'This tab is signed in to a different account. Reload and try again.',
+      );
+    }
+    const data = await this.conversations.updateState(userId, id, dto.action);
     this.events.publish({ name: 'conversation:state', data });
     return { success: true, data };
   }

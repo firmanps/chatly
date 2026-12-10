@@ -4,14 +4,14 @@
 
 | Informasi           | Detail                                            |
 | ------------------- | ------------------------------------------------- |
-| Versi dokumen       | 2.0                                               |
-| Terakhir diperbarui | 8 Desember 2026                                   |
+| Versi dokumen       | 2.2 — Status implementasi terkini                 |
+| Terakhir diperbarui | 10 Desember 2026                                  |
 | Scope               | Backend saja (`apps/api`)                         |
 | Arsitektur          | Modular monolith dalam monorepo                   |
-| Checkpoint          | Phase 7 — Group chat selesai                      |
-| Tahap berjalan      | Phase 8 — verifikasi staging                      |
+| Checkpoint          | Phase 8 — Group Info, media, search dan notifikasi |
+| Tahap berjalan      | Build/unit dan migration lokal terverifikasi; E2E Group Info/Cloudinary/staging terbuka |
 | Target MVP          | Private chat teks 1-to-1, persisten dan real-time |
-| Status pengujian    | Lihat hasil aktual di catatan masing-masing fase  |
+| Status pengujian    | 34/34 unit test terakhir lulus; E2E Group Info terbaru belum dijalankan |
 
 > Dokumen ini meneruskan PRD Authentication tanggal 4 Desember 2026 (`prd.md`). Status implementasi dan hasil verifikasi dicatat pada roadmap per fase. Checklist `[x]` menandai checkpoint, sedangkan hasil pengujian dicatat secara eksplisit.
 
@@ -33,56 +33,57 @@ Connectly adalah aplikasi komunikasi real-time yang memungkinkan pengguna teraut
 | Prioritas     | Ruang lingkup                                                                                                                                                  |
 | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Existing      | Authentication, OTP, session, Google OAuth, password recovery, infrastruktur backend                                                                           |
-| P0 — MVP      | User profile dasar, pencarian pengguna, private conversation, text messages, cursor pagination, WebSocket authentication, real-time delivery, reconnect/resync |
-| P1            | Edit/delete/reply, read receipts, unread count, typing indicator, online/offline dan last seen, group chat                                                     |
-| P2            | Attachment, avatar upload ke object storage, pencarian pesan, notifikasi, scaling lintas instance                                                              |
+| P0 — MVP      | Profile, user search, DIRECT, text messages, cursor API, WebSocket auth, real-time delivery, reconnect/resync — implemented |
+| P1            | Edit/delete/reply, read receipts, unread count, typing, presence, dan group chat — implemented |
+| P2            | Image attachments, avatar upload, message search, notification inbox, Redis Socket.IO adapter — implemented; operational/staging verification remains |
 | Di luar scope | Implementasi UI Next.js/React Native, desain UI/UX, voice/video call, E2EE, payment, microservices terpisah                                                    |
 
-Kontrak API boleh dirancang untuk web dan mobile, tetapi tidak ada pekerjaan implementasi frontend dalam PRD ini. TLS melindungi transport; MVP tidak mengklaim end-to-end encryption. Prioritas P0/P1/P2 merupakan usulan roadmap, bukan requirement yang telah disetujui satu per satu.
+Backend menjadi upstream BFF web dan menyediakan kontrak REST/Socket.IO yang diimplementasikan di repository. TLS melindungi transport; aplikasi tidak mengklaim end-to-end encryption. P0/P1/P2 mengelompokkan fase produk; status implementasi aktual dicatat pada tabel dan fase di bawah.
 
 ## 2. Technology stack
 
 | Teknologi                                                 | Tanggung jawab                                                                        | Status                          |
 | --------------------------------------------------------- | ------------------------------------------------------------------------------------- | ------------------------------- |
 | NestJS, TypeScript                                        | REST API, modular architecture, gateway, business logic                               | Existing                        |
-| PostgreSQL, Prisma ORM                                    | Data users, sessions, OAuth, conversations, messages                                  | Existing; schema chat baru      |
-| Redis                                                     | OTP, pending registration, rate limiting; presence/typing dan socket adapter nantinya | Existing; fitur chat baru       |
+| PostgreSQL, Prisma ORM                                    | Data users, sessions, OAuth, conversations, messages, media, notifications            | Implemented                     |
+| Redis                                                     | OTP, registration, rate limit, presence/typing, optional Socket.IO adapter            | Implemented                     |
 | BullMQ, @nestjs/bullmq                                    | Email queue dan background jobs                                                       | Existing                        |
 | Resend                                                    | Transactional email                                                                   | Existing                        |
 | Argon2id, Node.js Crypto                                  | Password hashing, OTP HMAC, token hashing                                             | Existing design                 |
-| JWT, Passport.js, Google OAuth/OIDC                       | Authentication                                                                        | Selesai menurut konfirmasi auth |
+| JWT, Passport.js, Google OAuth/OIDC                       | Authentication                                                                        | Implemented                     |
 | Pino / nestjs-pino                                        | Structured logging                                                                    | Existing                        |
 | class-validator, class-transformer                        | DTO validation                                                                        | Existing                        |
 | Swagger / OpenAPI                                         | REST documentation                                                                    | Existing                        |
-| Socket.IO, @nestjs/websockets, @nestjs/platform-socket.io | Real-time chat                                                                        | Planned P0                      |
-| @socket.io/redis-adapter                                  | Broadcast lintas instance                                                             | Planned P2                      |
-| Cloudinary                                                | Avatar publik dan attachment gambar privat                                            | Implementasi Phase 8            |
-| Jest, Supertest, socket.io-client                         | Unit, integration, HTTP dan WebSocket E2E testing                                     | Test tooling perlu diverifikasi |
+| Socket.IO, @nestjs/websockets, @nestjs/platform-socket.io | Real-time chat                                                                        | Implemented                     |
+| @socket.io/redis-adapter                                  | Broadcast lintas instance; opt-in melalui konfigurasi                                | Implemented; staging operational check pending |
+| Cloudinary                                                | Avatar publik dan attachment gambar privat                                            | Server integration implemented; real service smoke pending |
+| Jest, Supertest, socket.io-client                         | Unit, integration, HTTP dan WebSocket E2E testing                                     | Existing test tooling           |
 | pnpm                                                      | Package manager                                                                       | Existing                        |
 
 Gunakan Redis client yang sudah ada di repository (ioredis atau node-redis). Jangan menambah client baru untuk operasi aplikasi tanpa alasan; koneksi BullMQ dan socket adapter dikelola sesuai kebutuhan masing-masing. Jangan mengubah stack atau memecah menjadi microservices pada MVP.
 
 ## 3. Baseline Authentication (existing)
 
-Auth Module dilaporkan telah selesai pada 7 Desember 2026. Pertahankan arsitektur serta endpoint yang telah berfungsi. PRD auth sebelumnya tetap menjadi referensi untuk detail registrasi dan OTP.
+Auth Module sudah tersedia. Pertahankan arsitektur serta endpoint yang telah berfungsi; detail registrasi dan OTP tetap mengikuti controller, DTO, dan PRD auth sebelumnya.
 
 | Capability                                                   | Status checkpoint                                                               |
 | ------------------------------------------------------------ | ------------------------------------------------------------------------------- |
-| Register lokal, Argon2id, pending registration Redis         | Selesai menurut konfirmasi auth                                                 |
-| BullMQ auth/mail queue, Resend, verifikasi email, resend OTP | Selesai menurut konfirmasi auth                                                 |
-| Login lokal, JWT access/refresh, session management          | Selesai menurut konfirmasi auth; pembuatan beberapa row sesi pernah ditunjukkan |
-| Google OAuth, forgot/reset password, logout                  | Termasuk scope auth yang dinyatakan selesai; detail aktual perlu diperiksa      |
-| Guard, refresh rotation, revocation, account linking         | Periksa implementasi dan test sebelum integrasi chat                            |
-| Rate limiting, CSRF, automated regression tests              | Belum ada bukti kelengkapan; audit tetap diperlukan                             |
+| Register lokal, Argon2id, pending registration Redis         | Implemented; see auth module and E2E records                                  |
+| BullMQ auth/mail queue, Resend, verifikasi email, resend OTP | Implemented; real provider verification is environment-dependent              |
+| Login lokal, JWT access/refresh, session management          | Implemented; access and refresh session cookies                                |
+| Google OAuth, forgot/reset password, logout                  | Implemented; provider-backed live smoke remains separate from mocked tests    |
+| Guard, refresh rotation, revocation, account linking         | Implemented; auth controllers/services and session tests are in repository       |
+| Rate limiting, CSRF, automated regression tests              | Implemented for applicable HTTP/socket operations; see phase test records         |
 
-Kontrak integrasi chat dengan auth:
+Kontrak integrasi chat dengan auth saat ini:
 
 - Gunakan identitas dari guard/token yang tervalidasi (`sub` / user ID dan session ID bila tersedia), bukan `userId` kiriman client.
-- Web dapat memakai HttpOnly cookie yang diset backend; mobile dapat memakai bearer token dengan penyimpanan aman, sesuai kontrak auth aktual.
+- API web memakai HttpOnly access cookie; perubahan state dilindungi `SessionCsrfGuard` dan header `X-CSRF-Protection`. Tidak ada kontrak mobile/bearer dalam scope project saat ini.
 - Refresh token tidak digunakan untuk mengautentikasi event chat. Refresh berlangsung pada endpoint auth yang sudah ada.
-- Pengguna dengan akun/sesi tidak valid tidak boleh memperoleh akses chat. Tentukan perilaku revocation pada socket; access token stateless dapat tetap berlaku hingga expiry jika tidak ada pengecekan sesi.
+- Guard HTTP dan gateway memeriksa sesi aktif; gateway memutus koneksi saat token kedaluwarsa atau sesi dicabut. Adapter Redis tersedia opsional untuk penyebaran event antar-instance.
 - Jangan mengembalikan password hash, refresh token hash, OTP, atau OAuth token dalam response chat/profil publik.
-- Pertahankan `/auth/me` apabila telah tersedia; jangan membuat endpoint profil sendiri yang menduplikasi fungsi tanpa kebutuhan.
+- `/auth/me` digunakan untuk validasi sesi; jangan membuat endpoint profil sendiri yang menduplikasi fungsi tanpa kebutuhan.
+- `GET /auth/google/status` mengembalikan `linked` dan `hasPassword`; linking memakai `POST /auth/google/link` dengan konfirmasi password lokal. Callback sukses kembali ke path `/profile` pada origin frontend.
 
 ## 4. Arsitektur sistem
 
@@ -104,20 +105,20 @@ flowchart TD
     P --> DB[(PostgreSQL)]
     M -->|After commit| RT[Chat Event Publisher]
     RT --> GW
-    GW -. P1 .-> R[(Redis Presence)]
-    RT -. P2 .-> AD[Redis Socket.IO Adapter]
+    GW -->|presence/typing| R[(Redis)]
+    GW -. optional multi-instance .-> AD[Redis Socket.IO Adapter]
     AD --> R
-    M -. P2 .-> Q[BullMQ Notification Queue]
+    P -->|dispatch pending jobs| Q[BullMQ Notification Queue]
     Q --> W[Notification Worker]
 ```
 
-Keputusan utama:
+Keputusan utama pada implementasi saat ini:
 
 - REST dan WebSocket berbagi business logic service yang sama; jangan membuat dua jalur penyimpanan pesan yang berbeda.
 - P0 mengirim pesan melalui event Socket.IO `message:send`; REST digunakan untuk conversation, profile, dan history. HTTP send endpoint opsional bila dibutuhkan, harus memanggil service yang sama.
 - Pesan harus berhasil commit ke PostgreSQL sebelum ACK sukses atau event broadcast diterbitkan.
 - BullMQ tidak dipakai sebagai jalur utama penyimpanan setiap pesan. Gunakan untuk notifikasi, processing attachment, atau maintenance yang terpisah.
-- MVP berjalan satu instance NestJS. Socket.IO Redis adapter baru dibutuhkan saat horizontal scaling.
+- Single-instance berjalan tanpa adapter; `CHAT_REDIS_ADAPTER_ENABLED=true` mengaktifkan adapter Redis untuk broadcast lintas instance.
 - Tidak ada jaminan exactly-once delivery lintas jaringan. Gunakan idempotency key, ACK dan resync berbasis database untuk mencapai efek penyimpanan satu kali dan pemulihan pesan.
 - Jika commit berhasil tetapi broadcast gagal, data tetap tersimpan. Client dapat resync; transactional outbox dapat ditambahkan jika reliabilitas event yang lebih tinggi dibutuhkan.
 
@@ -132,21 +133,26 @@ erDiagram
     User ||--o{ ConversationMember : joins
     Conversation ||--o{ ConversationMember : contains
     User ||--o{ Message : sends
+    User ||--o{ Notification : receives
     Conversation ||--o{ Message : contains
     Message o|--o{ Message : replies_to
     Message ||--o{ Attachment : has
+    Message ||--o{ Notification : triggers
     User {
         uuid id PK
         varchar name
+        varchar username UK
         varchar email UK
         text avatar
         datetime emailVerifiedAt
     }
     Conversation {
         uuid id PK
-        enum type
+        enum type "DIRECT or GROUP"
         string directKey UK "nullable for group"
         string name "nullable"
+        text avatar "nullable; public group avatar URL"
+        uuid avatarAssetId FK "nullable; unique"
         bigint lastSequence
         datetime lastMessageAt "nullable"
         datetime createdAt
@@ -158,8 +164,11 @@ erDiagram
         uuid userId FK
         enum role
         bigint lastReadSequence
+        bigint joinedAfterSequence
+        bigint clearedThroughSequence "nullable"
+        boolean archived
         datetime joinedAt
-        datetime leftAt "nullable, group phase"
+        datetime leftAt "nullable when active"
     }
     Message {
         uuid id PK
@@ -167,33 +176,50 @@ erDiagram
         uuid senderId FK
         uuid clientMessageId
         bigint sequence
-        enum type
+        enum type "TEXT or IMAGE"
         text content "nullable for attachments/deleted"
-        uuid replyToId FK "nullable, P1"
+        uuid replyToId FK "nullable"
         datetime createdAt
-        datetime editedAt "nullable, P1"
-        datetime deletedAt "nullable, P1"
+        datetime editedAt "nullable"
+        datetime deletedAt "nullable"
+        boolean notificationPending
     }
     Attachment {
         uuid id PK
         uuid messageId FK
-        string objectKey
+        uuid assetId FK "nullable"
         string mimeType
-        bigint sizeBytes
+        int sizeBytes
+        int width
+        int height
+    }
+    MediaAsset {
+        uuid id PK
+        string publicId UK
+        boolean restricted
+        enum state
+        datetime cleanupAfter "nullable"
+    }
+    Notification {
+        uuid id PK
+        uuid messageId FK
+        uuid userId FK
         datetime createdAt
+        datetime readAt "nullable"
     }
 ```
 
-`Attachment` adalah rancangan P2; `replyToId`, edit/delete, `leftAt`, dan group dapat ditunda ke migration terpisah. Model nama singular, tabel snake_case mengikuti pola auth yang sudah ada.
+ERD merangkum model aktual. Attachment menyimpan metadata dan relasi asset, bukan object key langsung. Group, role ADMIN/MEMBER, membership visibility/archive, edit/delete/reply, image, notifikasi dan media asset sudah ada dalam schema. Model Prisma singular dipetakan ke tabel snake_case.
 
 ### 5.1 Conversation
 
 | Field                | Tipe PostgreSQL / Prisma | Aturan                                                                                        |
 | -------------------- | ------------------------ | --------------------------------------------------------------------------------------------- |
 | id                   | UUID / String @db.Uuid   | PK                                                                                            |
-| type                 | enum                     | DIRECT, GROUP (group creation belum dibuka di MVP)                                            |
+| type                 | enum                     | DIRECT atau GROUP; keduanya tersedia                                                          |
 | directKey            | Text?                    | Unique; pasangan dua UUID user diurutkan secara canonical dan digabung dengan delimiter tetap |
 | name                 | Text?                    | Null untuk DIRECT, nama wajib saat group dibuat                                               |
+| avatar, avatarAssetId | Text?, UUID?              | Avatar grup publik; asset dikelola melalui lifecycle `MediaAsset`, null secara default        |
 | lastSequence         | BigInt                   | Default 0; counter monotonik per conversation                                                 |
 | lastMessageAt        | Timestamptz?             | Untuk daftar percakapan; diupdate bersama penyimpanan pesan                                   |
 | createdAt, updatedAt | Timestamptz              | Audit timestamp                                                                               |
@@ -207,14 +233,17 @@ Aturan DIRECT: dua anggota berbeda, tidak boleh chat diri sendiri, satu pasangan
 | id               | UUID         | PK                                |
 | conversationId   | UUID         | FK conversation                   |
 | userId           | UUID         | FK user                           |
-| role             | enum         | MEMBER; ADMIN/OWNER pada P1 group |
-| lastReadSequence | BigInt       | Default 0; read pointer P1        |
-| joinedAt         | Timestamptz  | Waktu masuk                       |
-| leftAt           | Timestamptz? | P1, akses dicabut saat keluar     |
+| role                    | enum         | ADMIN atau MEMBER; tidak ada OWNER. DIRECT memakai MEMBER. |
+| lastReadSequence        | BigInt       | Default 0; read pointer            |
+| joinedAt                | Timestamptz  | Waktu masuk                        |
+| leftAt                  | Timestamptz? | Null saat aktif; diisi saat keluar |
+| joinedAfterSequence     | BigInt       | Batas riwayat yang terlihat saat join/rejoin |
+| clearedThroughSequence  | BigInt?      | Batas pesan yang dihapus dari daftar untuk akun |
+| archived                | Boolean      | Status arsip per akun              |
 
 - Unique `(conversationId, userId)`; index `(userId, conversationId)` untuk daftar chat.
 - Semua operasi conversation/message memerlukan membership aktif. ID conversation yang sulit ditebak bukan otorisasi.
-- Untuk group rejoin, tentukan batas akses riwayat sebelum mengaktifkan fitur; P0 tidak memiliki perubahan membership.
+- Akses riwayat group dibatasi oleh `joinedAfterSequence`; saat rejoin, riwayat dari periode keanggotaan terdahulu tidak dibuka kembali.
 
 ### 5.3 Message
 
@@ -224,7 +253,7 @@ Aturan DIRECT: dua anggota berbeda, tidak boleh chat diri sendiri, satu pasangan
 | conversationId, senderId | UUID         | FK; sender dari autentikasi                                                                      |
 | clientMessageId          | UUID         | ID idempotency yang dibuat client                                                                |
 | sequence                 | BigInt       | Urutan stabil di dalam conversation                                                              |
-| type                     | enum         | TEXT pada P0; IMAGE, FILE pada P2                                                                |
+| type                     | enum         | TEXT dan IMAGE; file umum tidak didukung                                                         |
 | content                  | Text?        | TEXT wajib nonblank, maksimum awal 4.000 karakter; null untuk tombstone/attachment sesuai aturan |
 | replyToId                | UUID?        | P1; harus merujuk pesan dari conversation yang sama                                              |
 | createdAt                | Timestamptz  | Server-generated                                                                                 |
@@ -253,7 +282,7 @@ Gunakan `lastReadSequence` per member sebagai sumber read receipt dan unread cou
 
 ## 6. Functional requirements & acceptance criteria
 
-### 6.1 Users Module (P0, tahap berikutnya)
+### 6.1 Users Module (P0, implemented)
 
 | ID   | Requirement     | Acceptance criteria                                                                                                                                        |
 | ---- | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -261,7 +290,7 @@ Gunakan `lastReadSequence` per member sebagai sumber read receipt dan unread cou
 | U-02 | Update profile  | PATCH mengubah display name, username, atau keduanya. Konflik username mengembalikan 409. |
 | U-03 | Search users    | Prefix username saja, case-insensitive, minimal 2 karakter, cursor pagination, mengecualikan akun sendiri dan akun belum terverifikasi. |
 | U-04 | Public profile  | Detail user berisi `id`, `name`, `username`, dan `avatar`. |
-| U-05 | Update avatar   | P2; upload terautentikasi, tipe dan ukuran tervalidasi, simpan object key/URL; tidak menerima URL arbitrary untuk server-side fetch                        |
+| U-05 | Update avatar   | Implemented P2; upload terautentikasi, tipe dan ukuran tervalidasi, asset lifecycle Cloudinary; tidak menerima URL arbitrary untuk server-side fetch       |
 
 Untuk P0, hanya tampilkan user yang telah terverifikasi dan berhak menggunakan aplikasi sesuai aturan auth aktual. Jika pencarian nanti perlu berdasarkan email, putuskan aturan privasi dan hindari enumeration; tidak termasuk default MVP. Query menggunakan Prisma dengan parameter, tidak merangkai SQL dari input. Awali dengan index/strategi pencarian sederhana; optimasi trigram/full-text setelah pengukuran.
 
@@ -273,7 +302,7 @@ Untuk P0, hanya tampilkan user yang telah terverifikasi dan berhak menggunakan a
 | C-02 | List conversations         | Hanya conversation milik user; preview pesan terakhir, peserta lawan, waktu, cursor; urutan aktivitas terbaru                            |
 | C-03 | Conversation detail        | Hanya member aktif dapat membaca; nonmember tidak memperoleh metadata                                                                    |
 | C-04 | Concurrent create          | Dua request paralel untuk pasangan sama menghasilkan satu DIRECT dan dua member tanpa duplikasi                                          |
-| C-05 | Group conversation         | P1; create group, nama, role, add/remove/leave dengan otorisasi; DIRECT tidak dapat diubah menjadi GROUP                                 |
+| C-05 | Group conversation         | Implemented P1; create group, nama/avatar, role ADMIN/MEMBER, add/remove/leave dengan otorisasi; DIRECT tidak dapat diubah menjadi GROUP |
 
 ### 6.3 Messages Module (P0)
 
@@ -339,14 +368,15 @@ Semua endpoint chat/users membutuhkan autentikasi. Gunakan global prefix/version
 | POST   | `/conversations/:id/read`                                 | P1       | 200, 400, 401, 404                             |
 | POST   | `/conversations/group`                                    | P1       | 201, 400, 401, 429                             |
 | PATCH  | `/conversations/:id`                                      | P1 group | 200, 400, 401, 403/404                         |
+| PATCH  | `/conversations/:id/avatar`                              | P1 group | 200, 400, 401, 403/404, 413, 415, 503          |
 | POST   | `/conversations/:id/members`                              | P1 group | 200, 400, 401, 403/404, 409                    |
-| PATCH  | `/conversations/:id/members/:userId`                      | P1 group | 200, 400, 401, 403/404                         |
+| PATCH  | `/conversations/:id/members/:userId`                      | P1 group | 200, 400, 401, 403/404, 409                    |
 | DELETE | `/conversations/:id/members/:userId`                      | P1 group | 200, 401, 403/404                              |
 | POST   | `/conversations/:id/leave`                                | P1 group | 200, 401, 404, 409                             |
-| POST   | `/conversations/:id/transfer-ownership`                   | P1 group | 200, 400, 401, 403/404                         |
 | PATCH  | `/users/me/avatar`                                        | P2       | 200, 400, 401, 413, 415                        |
 | POST   | `/conversations/:id/attachments`                          | P2       | 201, 400, 401, 404, 413, 415                   |
 | GET    | `/conversations/:id/attachments/:attachmentId`            | P2       | 200, 401, 404, 503                             |
+| GET    | `/conversations/direct/:recipientId/shared`                | P2       | 200, 400, 401, 404                              |
 | GET    | `/notifications?before=...&limit=30`                      | P2       | 200, 400, 401                                  |
 | PATCH  | `/notifications/:id/read`                                 | P2       | 200, 401, 404                                  |
 | GET    | `/conversations/:id/messages/search?q=...`                | P2       | 200, 400, 401, 404                             |
@@ -375,7 +405,11 @@ Response (contoh, bukan hasil runtime):
 }
 ```
 
-### 7.2 Message data contract
+### 7.2 Group avatar
+
+`PATCH /conversations/:id/avatar` menerima `multipart/form-data` field `file` dan header CSRF yang sama seperti mutasi grup. Hanya anggota aktif dengan role ADMIN yang dapat mengganti avatar. Format gambar statis JPEG, PNG, atau WebP, batas awal 2 MiB; backend memeriksa konten dengan pipeline `ImageStorageService` yang sama dengan avatar profil, lalu mengirim asset publik ke folder Cloudinary avatar. URL dan `avatarAssetId` baru diaktifkan dalam transaksi setelah row grup dikunci dan role/membership diperiksa ulang. Asset avatar lama ditandai `DELETING` pada transaksi tersebut dan dibersihkan oleh lifecycle media existing. Perubahan yang berhasil memancarkan `group:updated`; detail/list mengembalikan avatar untuk semua anggota aktif. Jika role dicabut selama upload, transaksi akhir menolak perubahan dan asset staged akan kedaluwarsa melalui cleanup.
+
+### 7.3 Message data contract
 
 Kirim pesan melalui `POST /conversations/:id/messages` dengan cookie access dan header `X-CSRF-Protection: 1`. Client mengirim `clientMessageId` UUID serta `content`; `senderId` selalu diambil dari sesi terautentikasi. Pesan baru merespons 201, sedangkan retry idempotent merespons 200 dengan pesan yang sama. Penggunaan ID yang sama dengan konten berbeda merespons 409 `MESSAGE_IDEMPOTENCY_CONFLICT`.
 
@@ -394,7 +428,7 @@ History dibaca melalui `GET /conversations/:id/messages?limit=30&before=<sequenc
 }
 ```
 
-### 7.3 Pagination & resync
+### 7.4 Pagination & resync
 
 - Message history: sort `sequence DESC`, cursor exclusive `sequence < before`, fetch `limit + 1`, return `items`, `nextCursor`, `hasMore`; tanpa cursor ambil pesan terbaru.
 - Catch-up: sort `sequence ASC`, filter `sequence > afterSequence`, lanjutkan dengan `nextCursor` hingga habis. `before` dan `afterSequence` tidak boleh digunakan bersamaan. Semua sequence scoped ke conversation; parse string integer secara aman.
@@ -402,7 +436,7 @@ History dibaca melalui `GET /conversations/:id/messages?limit=30&before=<sequenc
 - User search: cursor eksklusif menggunakan username unik, dengan sorting username ASC.
 - Jangan mengembalikan daftar pesan tak terbatas atau memakai offset untuk histori chat yang terus bertambah.
 
-### 7.4 Error handling
+### 7.5 Error handling
 
 ```json
 {
@@ -435,7 +469,7 @@ Backend menggunakan namespace `/chat` dan path standar Socket.IO `/socket.io/`. 
 | `typing:updated`                     | Server -> client                     | conversationId, userId, isTyping                                  | P1    |
 | `presence:get`                       | Client -> server                     | conversationId / ACK berisi snapshot presence lawan chat          | P1    |
 | `presence:updated`                   | Server -> client                     | userId, status, lastSeenAt (bila diizinkan)                       | P1    |
-| `group:updated`                      | Server -> anggota aktif              | conversationId; ambil ulang detail group                          | P1    |
+| `group:updated`                      | Server -> anggota aktif              | conversationId; ambil ulang detail setelah perubahan info/avatar, membership atau role, termasuk promosi otomatis | P1 |
 | `group:membership-revoked`           | Server -> user yang aksesnya dicabut | conversationId; hapus data group dari tampilan/cache              | P1    |
 
 Contoh `message:send`:
@@ -519,17 +553,17 @@ Pertahankan auth keys existing (`auth:register:*`, `auth:otp:*`, dan lainnya). J
 
 | Redis data                       | Fungsi                                           | TTL awal / fase                      |
 | -------------------------------- | ------------------------------------------------ | ------------------------------------ |
-| `chat:presence:user:{userId}`    | Sorted set socket aktif dengan expiry per socket | TTL 60 detik, heartbeat 20 detik; P1 |
-| `chat:rate:*`                    | Pembatas send/join/search dan abuse              | Window sesuai kebijakan; P0          |
-| Socket.IO Redis adapter channels | Pub/sub antar instance                           | Dikelola adapter; P2                 |
+| `chat:presence:user:{userId}`    | Sorted set socket aktif dengan expiry per socket | TTL 60 detik, heartbeat 20 detik; implemented |
+| `chat:rate:*`                    | Pembatas send/join/search, create dan media       | Window sesuai operasi; implemented   |
+| Socket.IO Redis adapter channels | Pub/sub antar instance                           | Opt-in melalui konfigurasi; implemented |
 
 Presence harus menangani banyak koneksi per user, crash worker, dan timeout heartbeat. Gunakan operasi atomik bila perlu; jangan memakai satu boolean online yang dihapus tiap disconnect. State Redis tidak dijadikan bukti keanggotaan conversation. Jika Redis gagal, tetapkan fail-safe untuk rate limit/security dan graceful degradation untuk presence.
 
-Pada Phase 6, typing dilacak per socket di proses API dengan TTL 8 detik. Presence menggunakan lease Redis yang diperbarui server, dan PostgreSQL menyimpan waktu terakhir socket terpantau. Jika proses berhenti mendadak, snapshot mengabaikan lease yang kedaluwarsa dan memakai aktivitas terakhir yang tercatat. Snapshot atau broadcast presence dibatasi ke lawan chat yang berbagi percakapan DIRECT, dengan `lastSeenAt: null` saat online.
+Typing dilacak per socket di proses API dengan TTL 8 detik. Presence menggunakan lease Redis yang diperbarui server, dan PostgreSQL menyimpan waktu terakhir socket terpantau. Jika proses berhenti mendadak, snapshot mengabaikan lease yang kedaluwarsa dan memakai aktivitas terakhir yang tercatat. Snapshot atau broadcast presence dibatasi ke lawan chat yang berbagi percakapan DIRECT, dengan `lastSeenAt: null` saat online.
 
-Queue `auth` dan `mail` tetap existing. Queue `notifications` P2 dapat membawa `messageId` dan `recipientId`, tanpa token atau isi pesan bila tidak diperlukan. Worker memeriksa apakah notifikasi masih relevan, menggunakan dedup/idempotency dan retry terbatas. Jika enqueue setelah commit gagal, definisikan rekonsiliasi/outbox sesuai kebutuhan produk. Redis untuk BullMQ gunakan konfigurasi persistensi dan `noeviction` yang sesuai; jangan biarkan eviction cache merusak job queue.
+Queue `auth` dan `mail` tetap existing. Queue `notifications` sudah dipakai setelah pesan tersimpan; payload job mengidentifikasi message/recipient tanpa membawa token atau isi pesan. Worker dan inbox memakai ID job yang stabil, retry, serta memeriksa ulang keanggotaan/visibilitas ketika notifikasi dibaca. Redis untuk BullMQ memerlukan konfigurasi persistensi dan `noeviction` yang sesuai; verifikasi konfigurasi tersebut pada staging.
 
-## 11. Struktur folder target (backend)
+## 11. Struktur backend saat ini
 
 ```text
 apps/api/
@@ -537,86 +571,51 @@ apps/api/
 │   ├── schema.prisma
 │   └── migrations/
 ├── src/
-│   ├── common/
-│   │   ├── decorators/
-│   │   ├── filters/
-│   │   └── guards/              # reuse existing auth conventions
-│   ├── config/
-│   ├── generated/prisma/
 │   ├── infrastructure/
-│   │   ├── logger/              # existing
-│   │   ├── prisma/              # existing
-│   │   ├── redis/               # existing
-│   │   ├── queue/               # existing
-│   │   ├── socket/              # P2 adapter, if needed
-│   │   └── storage/             # P2 provider integration
+│   │   ├── health.controller.ts
+│   │   ├── prisma/
+│   │   ├── redis/               # termasuk optional Socket.IO adapter
+│   │   ├── queue/
+│   │   ├── storage/             # Cloudinary and image lifecycle
+│   │   └── logger/
 │   ├── modules/
-│   │   ├── auth/                # existing, do not rewrite
-│   │   ├── mail/                # existing
-│   │   ├── users/               # NEXT
-│   │   │   ├── dto/
-│   │   │   ├── users.controller.ts
-│   │   │   ├── users.service.ts
-│   │   │   └── users.module.ts
+│   │   ├── auth/
+│   │   ├── mail/
+│   │   ├── users/               # profile, search, avatar
 │   │   ├── conversations/
-│   │   │   ├── dto/
-│   │   │   ├── conversations.controller.ts
-│   │   │   ├── conversations.service.ts
-│   │   │   └── conversations.module.ts
-│   │   ├── messages/
-│   │   │   ├── dto/
-│   │   │   ├── messages.controller.ts
-│   │   │   ├── messages.service.ts
-│   │   │   └── messages.module.ts
-│   │   ├── chat/
-│   │   │   ├── dto/
-│   │   │   ├── guards/
-│   │   │   ├── chat.gateway.ts
-│   │   │   └── chat.module.ts
-│   │   ├── presence/            # P1
-│   │   ├── attachments/         # P2
-│   │   └── notifications/       # P2
+│   │   ├── messages/            # text, media attachments, search
+│   │   ├── chat/                # gateway, presence, typing and rate limits
+│   │   └── notifications/       # inbox and worker
 │   ├── app.module.ts
 │   └── main.ts
 ├── test/
 ├── .env.example
-├── prisma.config.ts
+├── prisma7.config.ts
 └── package.json
 ```
 
-Hindari circular dependency: ChatModule mengimpor ConversationsModule dan MessagesModule; service data tidak mengimpor gateway. Jika HTTP fallback/edit perlu publish event, gunakan publisher yang terpisah dari gateway dan tidak membuat circular import. Mulai dengan service langsung menggunakan Prisma; repository layer tambahan tidak wajib jika tidak memberikan manfaat. Gunakan folder dan naming convention aktual repo.
+Folder presence/typing tetap berada dalam `modules/chat`; controller attachment dan pencarian berada dalam `modules/messages`; group service/controller berada dalam `modules/conversations`. Hindari circular dependency: service data tidak mengimpor gateway, dan publisher event dipisahkan dari gateway. Gunakan struktur ini sebagai gambaran kode aktual, bukan target refactor.
 
 ## 12. Environment & security requirements
 
-Pertahankan `.env` existing. Berikut tambahan usulan untuk chat, bukan daftar secret aktual atau kewajiban semua fitur P2 disetup sekarang:
+Pertahankan `.env` existing. Berikut variabel chat/media yang benar-benar dibaca oleh implementasi (credential Cloudinary/DB/Redis tidak diisi di dokumen):
 
 ```dotenv
-# P0 - proposed defaults; align with existing config validation
-CHAT_MAX_MESSAGE_LENGTH=4000
-CHAT_MESSAGE_PAGE_SIZE=30
-CHAT_MAX_PAGE_SIZE=100
-CHAT_SEND_RATE_LIMIT=30
-CHAT_SEND_RATE_WINDOW_SECONDS=60
-CHAT_USER_SEARCH_MIN_LENGTH=2
-CHAT_ALLOWED_ORIGINS=http://localhost:3000
-
-# P1
+# FRONTEND_URL harus sama dengan origin browser/gateway lokal.
+FRONTEND_URL=http://localhost:8080
 CHAT_PRESENCE_TTL_SECONDS=60
 CHAT_HEARTBEAT_SECONDS=20
 CHAT_TYPING_TTL_SECONDS=8
-
-# Phase 8 — Cloudinary, server-side only
-CLOUDINARY_CLOUD_NAME=
-CLOUDINARY_API_KEY=
-CLOUDINARY_API_SECRET=
+CHAT_REDIS_ADAPTER_ENABLED=false
+CHAT_REDIS_CHANNEL_PREFIX=chatly:socket.io
 CLOUDINARY_FOLDER_MODE=dynamic
 CLOUDINARY_AVATAR_FOLDER=chatly/avatars
 CLOUDINARY_CHAT_FOLDER=chatly/messages/images
 UPLOAD_AVATAR_MAX_SIZE=2097152
 UPLOAD_CHAT_IMAGE_MAX_SIZE=5242880
-CHAT_REDIS_ADAPTER_ENABLED=false
-CHAT_REDIS_CHANNEL_PREFIX=chatly:socket.io
 ```
+
+`CHAT_REDIS_ADAPTER_ENABLED` bersifat opt-in dan default off. Batas message/search/rate limit dikonfigurasi pada DTO/service, bukan melalui `CHAT_MAX_MESSAGE_LENGTH`, `CHAT_MESSAGE_PAGE_SIZE`, `CHAT_SEND_RATE_LIMIT`, `CHAT_USER_SEARCH_MIN_LENGTH`, atau `CHAT_ALLOWED_ORIGINS`.
 
 | Area           | Requirement                                                                                                                                              |
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -682,7 +681,7 @@ Migrasi `20261210120500_user_username` mengisi akun lama dengan `user_` diikuti 
 
 Pencarian memakai Prisma `startsWith` terhadap username yang dinormalisasi dan indeks PostgreSQL `varchar_pattern_ops`. Garis bawah dicocokkan sebagai karakter literal. Redis tetap digunakan untuk rate limiting.
 
-**Verifikasi username, 10 Desember 2026.** ESLint pada file backend yang diubah, typecheck, build, dan 9 unit test Users lulus. Suite E2E PostgreSQL/Redis terisolasi lulus 41/41. Skenario mencakup registrasi dan OTP, konflik username, prefix literal dan cursor, privasi hasil, pembaruan profil, login Google dengan provider simulasi, pemulihan sesi, serta pesan Socket.IO. Migrasi pada database development lokal mengisi username unik pada 3 akun lama; pengecekan sebelum dan sesudah menunjukkan ID, nama, dan email tetap sama.
+**Verifikasi username, 10 Desember 2026.** ESLint pada file backend yang diubah, typecheck, build, dan 9 unit test Users lulus. Suite E2E PostgreSQL/Redis terisolasi lulus 41/41. Skenario mencakup registrasi dan OTP, konflik username, prefix literal dan cursor, privasi hasil, pembaruan profil, login Google dengan provider simulasi, pemulihan sesi, serta pesan Socket.IO. Search mengembalikan `id`, `name`, `username`, dan `avatar` (bukan hanya id/name/avatar). Migrasi pada database development lokal mengisi username unik pada 3 akun lama; pengecekan sebelum dan sesudah menunjukkan ID, nama, dan email tetap sama.
 
 ### Phase 3 — Conversation schema & service (P0)
 
@@ -742,17 +741,28 @@ Verifikasi 8 Desember 2026: 31/31 HTTP/WebSocket E2E dan 30/30 unit test lulus. 
 
 ### Phase 7 — Group chat (P1)
 
-- [x] Create/update group, role OWNER/ADMIN/MEMBER
-- [x] Add/remove members, leave, ownership transfer policy
+- [x] Create/update group, role ADMIN/MEMBER
+- [x] Add/remove members, leave, dan promosi otomatis admin pengganti
 - [x] Tentukan visibility history saat join/rejoin
 - [x] Membership revocation pada sockets dan service
 - [x] Test role, concurrency, read receipts dan permission boundary
+- [x] Endpoint avatar grup dengan otorisasi admin dan cleanup asset
 
-Group menerima sampai 100 anggota aktif. Nama 1–100 karakter setelah trim. `POST /conversations/group` menerima `{ name, memberIds }`, dan pembuat menjadi OWNER. OWNER dapat mengubah role anggota menjadi ADMIN/MEMBER dan transfer ownership ke anggota aktif lewat `{ userId }`. Setelah transfer, owner sebelumnya menjadi ADMIN. OWNER dan ADMIN dapat rename dan menambah anggota yang telah terverifikasi. ADMIN hanya dapat mengeluarkan MEMBER. OWNER harus mentransfer kepemilikan sebelum keluar. Penambahan anggota aktif dan pengeluaran anggota yang sudah tidak aktif mengembalikan `changed: false`.
+Group menerima sampai 100 anggota aktif. Nama 1–100 karakter setelah trim. `POST /conversations/group` menerima `{ name, memberIds }`, dan pembuat menjadi ADMIN. Grup dapat memiliki beberapa ADMIN. ADMIN dapat mengubah nama, menambah akun terverifikasi, mengeluarkan anggota, serta mengubah role menjadi ADMIN atau MEMBER. MEMBER dapat membaca info dan memakai chat. Semua anggota aktif dapat keluar. Penambahan anggota aktif, pengeluaran anggota yang sudah tidak aktif, dan pengaturan role ke nilai yang sama mengembalikan `changed: false`.
+
+Detail/list grup menyertakan profil publik setiap anggota (`id`, `name`, `username`, `avatar`, `role`) dan avatar grup (`avatar`, null bila belum diunggah). Contact Info memakai data publik ini. Aksi Message memakai `POST /conversations/direct` dengan `recipientId` dan memakai ulang percakapan yang sudah tersedia. `PATCH /conversations/:id/avatar` menggunakan upload gambar publik Cloudinary existing, dengan batas 2 MiB serta validasi format dan isi file yang sama seperti avatar profil. Hanya ADMIN aktif yang boleh mengganti avatar. API memeriksa role sebelum upload dan memeriksanya lagi sesudah upload di bawah row lock sebelum transaksi mengaktifkan asset, memperbarui URL/asset ID dan menandai asset lama untuk cleanup. Perubahan yang commit memancarkan `group:updated` kepada seluruh anggota aktif. Access denied, membership revoke saat upload, dan file invalid tidak mengubah avatar yang tersimpan.
+
+Grup dengan anggota aktif harus memiliki minimal satu ADMIN. Menurunkan role admin terakhir menghasilkan HTTP 409. Saat admin terakhir keluar, anggota aktif dengan `joinedAt` terlama dipromosikan dalam transaksi yang sama. Jika waktu sama, gunakan ID membership sebagai penentu. Grup kosong boleh tanpa admin. Mutasi memegang lock row percakapan sebelum membaca izin atau mengubah membership. Setelah commit, `group:updated` memicu refetch bagi anggota aktif termasuk admin baru. Akun yang keluar atau dikeluarkan menerima `group:membership-revoked`.
+
+Migrasi `20261210120600_group_admin_roles` memetakan peran pembuat lama ke ADMIN, menghapus batas unik admin lama, dan memakai kolom membership existing. Grup lama yang masih beranggota tanpa admin diperbaiki dengan aturan pemilihan yang sama. Jalankan migrasi dengan instance API versi lama dihentikan sebelum versi baru dijalankan.
 
 Setiap join atau rejoin mencatat `joinedAfterSequence` dari sequence saat itu. Anggota hanya melihat pesan dengan sequence lebih tinggi selama keanggotaan aktif, termasuk pada history, catch-up, preview, cursor daftar, read receipt, dan hitungan unread. REST dan Socket.IO menyembunyikan referensi reply yang berada di luar akses penerima. Detail/list GROUP mengembalikan `myRole`, role setiap peserta, dan `joinedAfterSequence`. Saat menerima `group:membership-revoked`, client harus menghapus data group dari cache lokal. Setelah ditambahkan kembali, lakukan fetch ulang dan join room baru. Presence tetap dibatasi pada percakapan DIRECT.
 
-Verifikasi Phase 7 pada PostgreSQL dan Redis terisolasi: 32/32 E2E HTTP/WebSocket, 30/30 unit test, build, typecheck, Prisma validate, migration deploy/status, dan startup smoke 1/1 lulus. Lint default file Phase 7 lulus dan lint seluruh API lulus dengan override `endOfLine: auto` untuk checkout Windows. E2E mencakup transfer owner paralel, add member paralel, batas history dan cursor, redaksi reply, read sequence yang tidak terlihat, serta race join/send dengan pencabutan akses pada dua socket. Regresi DIRECT Phase 6 lulus.
+Integrasi FE Phase 5 menambahkan `membershipJoinedAt` pada respons detail/list GROUP. Nilai ISO timestamp ini berasal dari `joinedAt` milik akun pemanggil. Client menggunakannya untuk memulai ulang thread setelah reconnect jika periode keanggotaan berubah dengan `joinedAfterSequence` yang sama. Perubahan ini memakai kolom yang sudah tersedia.
+
+**Verifikasi 10 Desember 2026.** Pada PostgreSQL dan Redis terisolasi, 43/43 E2E HTTP/WebSocket, 31/31 unit test, lint, typecheck, build, Prisma validate, deploy/status 14 migrasi, dan startup smoke 1/1 lulus. E2E mencakup demosi, pengeluaran anggota, dan aksi keluar yang berjalan bersamaan, promosi admin, pencabutan pada dua socket dan lintas instance, serta regresi DIRECT dan real-time. Uji upgrade data lama memverifikasi konversi peran pembuat aktif dan nonaktif, perbaikan grup tanpa admin, serta data keanggotaan, riwayat, batas baca, dan status arsip yang utuh. Lint API memakai `endOfLine: auto` untuk checkout Windows.
+
+**Group avatar dan Contact Info, 10 Desember 2026.** Migration `20261210130800_group_avatar` menambahkan URL dan relasi asset avatar grup. Build, typecheck, 34/34 unit test, deploy 15 migrasi pada PostgreSQL uji, dan 43/43 E2E API pada PostgreSQL dan Redis terisolasi lulus. E2E menggunakan Cloudinary simulasi untuk memverifikasi otorisasi upload, validasi file, penggantian asset, dan event Socket.IO. E2E chat langsung juga memverifikasi pemakaian ulang ID dan mempertahankan bentuk profil peserta DIRECT. Migrasi group-admin dan group-avatar sudah tercatat diterapkan pada database development lokal `chatly`. Upload ke Cloudinary asli masih menunggu verifikasi.
 
 ### Phase 8 — Advanced backend (P2)
 
@@ -764,9 +774,13 @@ Verifikasi Phase 7 pada PostgreSQL dan Redis terisolasi: 32/32 E2E HTTP/WebSocke
 - [x] Uji backup/restore PostgreSQL lokal dan catatan deployment
 - [] Smoke test Cloudinary development, pemulihan aset, dan verifikasi operasional di staging
 
-**Kontrak media.** Kirim `multipart/form-data` dengan field `file` ke `PATCH /users/me/avatar`. Gunakan `POST /conversations/:id/attachments` untuk mengunggah dan mengirim satu pesan `IMAGE` dalam satu request. Sertakan `clientMessageId` dan, jika perlu, `replyToId`. Request baru mengembalikan 201, retry identik 200, dan ID yang sama dengan payload berbeda 409. Pesan gambar tidak dapat diedit dan dapat dihapus menjadi tombstone. Gambar JPEG, PNG, dan WebP statis diproses ulang sebagai WebP tanpa metadata asal. Batas awal 2 MiB untuk avatar dan 5 MiB untuk chat. Konfigurasi dapat menurunkan batas tersebut. Video dan file umum berada di luar milestone gambar ini.
+**Kontrak media.** Kirim `multipart/form-data` dengan field `file` ke `PATCH /users/me/avatar` untuk avatar profil atau `PATCH /conversations/:id/avatar` untuk avatar grup. Keduanya memakai asset Cloudinary publik dan batas avatar 2 MiB. Gunakan `POST /conversations/:id/attachments` untuk mengunggah dan mengirim satu pesan `IMAGE` dalam satu request. Sertakan `clientMessageId` dan, jika perlu, `replyToId`. Request baru mengembalikan 201, retry identik 200, dan ID yang sama dengan payload berbeda 409. Pesan gambar tidak dapat diedit dan dapat dihapus menjadi tombstone. Gambar JPEG, PNG, dan WebP statis diproses ulang sebagai WebP tanpa metadata asal. Batas awal 5 MiB untuk chat. Konfigurasi dapat menurunkan batas tersebut. Video dan file umum berada di luar milestone gambar ini.
 
 Avatar menggunakan URL publik. Attachment menyimpan ID aset dan metadata di PostgreSQL, sedangkan response dan event chat hanya menyertakan path baca API. Backend mengambil aset Cloudinary bertipe `authenticated` dan memeriksa akses sebelum serta sesudah mengambil gambar. Gambar tidak boleh disimpan di cache bersama. Aset upload sementara kedaluwarsa setelah satu jam. Worker cleanup juga menghapus avatar yang diganti dan aset dari pesan yang dihapus. Kegagalan cleanup akan dicoba lagi.
+
+Contact Info mengambil foto atau tautan melalui `GET /conversations/direct/:recipientId/shared?kind=photos|links`. Endpoint memakai pasangan akun pemanggil dan kontak untuk mencari chat langsung yang sudah ada. Hasil berisi cursor sequence eksklusif dan metadata minimum, dengan maksimum 30 pesan per halaman. Pesan yang dihapus, disembunyikan, atau berada sebelum batas riwayat akun dikecualikan. Foto hanya menyertakan ID attachment aktif untuk dibaca lewat endpoint privat. Tautan HTTP(S) dinormalisasi tanpa melakukan fetch ke situs tujuan.
+
+E2E API lulus 43/43 pada PostgreSQL dan Redis terisolasi. Pengujian media mencakup isolasi grup dan akun, paginasi tautan, foto yang disembunyikan, dan riwayat yang dibersihkan per akun. Cloudinary menggunakan simulasi.
 
 Untuk key produksi, gunakan role API key `Media Library User` dan akses yang dibatasi pada folder avatar dan gambar chat. Folder role bawaan `Manager` mendukung pembuatan, pembacaan, dan penghapusan aset dan di-assign ke API key lewat Admin API. Pada mode `dynamic` (default), backend mengirim `asset_folder` saat upload. Untuk product environment legacy Fixed Folders, gunakan `CLOUDINARY_FOLDER_MODE=fixed`.
 
@@ -787,7 +801,7 @@ Gunakan unit tests untuk business logic murni; integration tests dengan PostgreS
 | ID  | Skenario                                                         | Expected result                                                | Aktual |
 | --- | ---------------------------------------------------------------- | -------------------------------------------------------------- | ------ |
 | T01 | GET profil tanpa token                                           | 401                                                            | E2E lulus: 401 |
-| T02 | Search pengguna dengan nama valid                                | Hasil terbatas dan field publik saja                           | Unit dan E2E lulus; hanya id/name/avatar |
+| T02 | Search pengguna dengan username valid                            | Hasil terbatas dan field publik (id/name/username/avatar)      | Unit dan E2E lulus |
 | T03 | Search terlalu pendek / limit invalid                            | 400                                                            | Unit DTO lulus |
 | T04 | Search exclude self dan akun ineligible                          | Tidak muncul                                                   | Unit filter dan E2E exclude-self lulus |
 | T05 | Update nama sendiri                                              | 200; DB updated                                                | Unit dan E2E lulus |
@@ -824,6 +838,8 @@ Gunakan unit tests untuk business logic murni; integration tests dengan PostgreS
 | T36 | P1: member group dikeluarkan                                     | Tidak dapat read/send/receive event baru                       | E2E lulus pada dua socket, termasuk race join/send |
 | T37 | P2: attachment nonmember/invalid file                            | Ditolak; tidak bocor akses file                                | E2E lulus: 404/415/413 dan reauthorization read |
 | T38 | P2: dua backend instances                                        | Broadcast lintas instance berfungsi; auth tetap diterapkan     | E2E lulus dengan Redis adapter pada dua instance |
+| T39 | Perubahan role, pengeluaran, dan aksi keluar yang berjalan bersamaan | Grup aktif tetap memiliki admin, promosi pengganti terjadi dalam satu transaksi | E2E lulus untuk demosi ganda, pengeluaran antaradmin, dan aksi keluar paralel |
+| T40 | Upload avatar grup, otorisasi, replacement dan asset cleanup     | Hanya ADMIN aktif dapat mengganti avatar; perubahan asset/event atomik | 3 unit test avatar lulus; skenario API E2E Cloudinary-mock ditambahkan, belum dijalankan |
 
 Catat actual response, jumlah row, log yang sudah disanitasi, dan hasil test command. Expected result tidak boleh diperlakukan sebagai hasil aktual.
 
@@ -869,5 +885,4 @@ P0 release gate: dua user terautentikasi dapat menemukan satu sama lain, membuat
 
 ---
 
-**Checkpoint:** Backend Phase 8 sudah tersedia. Verifikasi staging dan Cloudinary development masih terbuka.
-- `GET /auth/google/status` mengembalikan `linked` dan `hasPassword` untuk sesi aktif. Penautan tetap memakai `POST /auth/google/link` dengan konfirmasi password lokal. Callback penautan yang sukses mengarah ke `/profile` pada origin frontend.
+**Checkpoint:** Backend Phase 8 tersedia. Database development lokal sudah menerapkan 15 migration; verifikasi E2E terisolasi terbaru, Cloudinary development, recovery asset dan staging tetap terbuka.

@@ -1,10 +1,10 @@
 'use client';
 
-import { useQueryClient } from '@tanstack/react-query';
+import { useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { io, type Socket } from 'socket.io-client';
 import { notifySessionEnded, readSession } from '@/lib/auth-api';
-import { conversationKeys, type ConversationStateEvent, type HiddenMessageEvent } from '@/lib/conversation-api';
+import { conversationKeys, type Conversation, type ConversationStateEvent, type HiddenMessageEvent, type Page } from '@/lib/conversation-api';
 import type { ChatMessage, ReadReceipt, TextPayload } from '@/lib/chat-messages';
 
 type RejectedAck = { success: false; code: string; message: string };
@@ -25,6 +25,7 @@ interface ServerEvents {
   'presence:updated': (event: Presence) => void;
   'conversation:updated': (event: Room) => void;
   'conversation:state': (event: ConversationStateEvent) => void;
+  'group:updated': (event: Room) => void;
   'group:membership-revoked': (event: Room) => void;
 }
 
@@ -47,6 +48,8 @@ const ChatSocketContext = createContext<{
   connection: Connection;
   queueRoom: (work: () => Promise<void>) => void;
   typingByConversation: ReadonlyMap<string, ReadonlySet<string>>;
+  membershipVersions: ReadonlyMap<string, number>;
+  revokeGroup: (conversationId: string) => void;
 } | null>(null);
 
 export function ChatSocketProvider({ accountId, children }: { accountId: string; children: ReactNode }) {
@@ -65,6 +68,31 @@ export function ChatSocketProvider({ accountId, children }: { accountId: string;
   }));
   const [connection, setConnection] = useState<Connection>('connecting');
   const [typingByConversation, setTypingByConversation] = useState<ReadonlyMap<string, ReadonlySet<string>>>(new Map());
+  const [membershipVersions, setMembershipVersions] = useState<ReadonlyMap<string, number>>(new Map());
+  const revokeGroup = useCallback((id: string) => {
+    setMembershipVersions((previous) => new Map(previous).set(id, (previous.get(id) ?? 0) + 1));
+    setTypingByConversation((previous) => {
+      if (!previous.has(id)) return previous;
+      const next = new Map(previous);
+      next.delete(id);
+      return next;
+    });
+
+    const detail = { queryKey: conversationKeys.detail(accountId, id) };
+    const history = { queryKey: conversationKeys.messages(accountId, id) };
+    const list = { queryKey: conversationKeys.list(accountId) };
+    void queryClient.cancelQueries(detail);
+    void queryClient.cancelQueries(history);
+    void queryClient.cancelQueries(list);
+    queryClient.removeQueries(detail);
+    queryClient.removeQueries(history);
+    queryClient.setQueriesData<InfiniteData<Page<Conversation>>>(list, (data) => data?.pages && ({
+      ...data,
+      pages: data.pages.map((page) => ({ ...page, items: page.items.filter((thread) => thread.id !== id) })),
+    }));
+    void queryClient.resetQueries({ queryKey: conversationKeys.archivedUnread(accountId) });
+    void queryClient.invalidateQueries(list);
+  }, [accountId, queryClient]);
   const roomOperations = useRef(Promise.resolve());
   const queueRoom = useCallback((work: () => Promise<void>) => {
     // A late join must finish before the corresponding leave is sent.
@@ -174,16 +202,14 @@ export function ChatSocketProvider({ accountId, children }: { accountId: string;
       void queryClient.invalidateQueries({ queryKey: conversationKeys.list(accountId) });
       void queryClient.invalidateQueries({ queryKey: conversationKeys.detail(accountId, conversationId) });
     }
+    function onGroupUpdated(event: Room) {
+      void queryClient.cancelQueries({ queryKey: conversationKeys.detail(accountId, event.conversationId) });
+      void queryClient.cancelQueries({ queryKey: conversationKeys.list(accountId) });
+      onConversationUpdated(event);
+    }
     function onMembershipRevoked(event: Room) {
       clearTypingTimers(event.conversationId);
-      setTypingByConversation((previous) => {
-        if (!previous.has(event.conversationId)) return previous;
-        const next = new Map(previous);
-        next.delete(event.conversationId);
-        return next;
-      });
-      queryClient.removeQueries({ queryKey: conversationKeys.messages(accountId, event.conversationId) });
-      onConversationUpdated(event);
+      revokeGroup(event.conversationId);
     }
     function onMessageChanged(event?: Room) {
       void queryClient.invalidateQueries({ queryKey: conversationKeys.list(accountId) });
@@ -206,6 +232,7 @@ export function ChatSocketProvider({ accountId, children }: { accountId: string;
     socket.on('disconnect', onDisconnect);
     socket.on('connect_error', onConnectError);
     socket.on('conversation:updated', onConversationUpdated);
+    socket.on('group:updated', onGroupUpdated);
     socket.on('conversation:state', onState);
     socket.on('message:new', onNewMessage);
     socket.on('message:updated', onMessageChanged);
@@ -221,6 +248,7 @@ export function ChatSocketProvider({ accountId, children }: { accountId: string;
       socket.off('disconnect', onDisconnect);
       socket.off('connect_error', onConnectError);
       socket.off('conversation:updated', onConversationUpdated);
+      socket.off('group:updated', onGroupUpdated);
       socket.off('conversation:state', onState);
       socket.off('message:new', onNewMessage);
       socket.off('message:updated', onMessageChanged);
@@ -233,10 +261,10 @@ export function ChatSocketProvider({ accountId, children }: { accountId: string;
       clearTypingTimers();
       socket.disconnect();
     };
-  }, [accountId, queryClient, socket]);
+  }, [accountId, queryClient, revokeGroup, socket]);
 
   return (
-    <ChatSocketContext.Provider value={{ socket, connection, queueRoom, typingByConversation }}>
+    <ChatSocketContext.Provider value={{ socket, connection, queueRoom, typingByConversation, membershipVersions, revokeGroup }}>
       {children}
     </ChatSocketContext.Provider>
   );

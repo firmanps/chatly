@@ -7,9 +7,10 @@ import { GroupsController } from './groups.controller';
 import { GroupsService } from './groups.service';
 import { GroupEventsService } from './group-events.service';
 import { MessagesModule } from '../messages/messages.module';
+import { StorageModule } from '../../infrastructure/storage/storage.module';
 
 @Module({
-  imports: [RedisModule, MessagesModule],
+  imports: [RedisModule, MessagesModule, StorageModule],
   controllers: [ConversationsController, GroupsController],
   providers: [
     ConversationsRateLimitService,

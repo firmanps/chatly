@@ -170,6 +170,31 @@ export async function relayConversations(
   return relay(request, paths[resource], [access], undefined, false, query);
 }
 
+export function relayGroup(
+  request: NextRequest,
+  resource: 'create' | 'rename' | 'avatar' | 'members' | 'member' | 'leave',
+  id?: string,
+  userId?: string,
+) {
+  const routes = {
+    create: { path: '/conversations/group', methods: ['POST'] },
+    rename: { path: `/conversations/${id}`, methods: ['PATCH'] },
+    avatar: { path: `/conversations/${id}/avatar`, methods: ['PATCH'] },
+    members: { path: `/conversations/${id}/members`, methods: ['POST'] },
+    member: { path: `/conversations/${id}/members/${userId}`, methods: ['PATCH', 'DELETE'] },
+    leave: { path: `/conversations/${id}/leave`, methods: ['POST'] },
+  };
+  const { path, methods } = routes[resource];
+  if (!methods.includes(request.method)) return failure(405, 'Method not allowed');
+  if (resource !== 'create' && (!id || !conversationIdPattern.test(id))) {
+    return failure(400, 'Invalid conversation ID');
+  }
+  if (resource === 'member' && (!userId || !conversationIdPattern.test(userId))) {
+    return failure(400, 'Invalid member ID');
+  }
+  return relay(request, path, [access], undefined, resource === 'avatar');
+}
+
 export async function relayMessages(request: NextRequest, id: string, search = false) {
   if (!conversationIdPattern.test(id)) return failure(400, 'Invalid conversation ID');
   if (request.method !== 'GET' && (search || request.method !== 'POST')) {
@@ -201,6 +226,24 @@ export function relayRead(request: NextRequest, id: string) {
   return relay(request, `/conversations/${id}/read`, [access]);
 }
 
+export function relaySharedContent(request: NextRequest, recipientId: string) {
+  if (!conversationIdPattern.test(recipientId)) return failure(400, 'Invalid contact ID');
+  if (request.method !== 'GET') return failure(405, 'Method not allowed');
+  const query = new URLSearchParams();
+  for (const name of ['kind', 'limit', 'before']) {
+    const values = request.nextUrl.searchParams.getAll(name);
+    if (values.length > 1) return failure(400, 'Invalid query parameters');
+    if (values.length) query.set(name, values[0]);
+  }
+  return relay(request, `/conversations/direct/${recipientId}/shared`, [access], undefined, false, query);
+}
+
+export function relayAttachment(request: NextRequest, id: string, attachmentId: string) {
+  if (!conversationIdPattern.test(id) || !conversationIdPattern.test(attachmentId)) return failure(400, 'Invalid attachment path');
+  if (request.method !== 'GET') return failure(405, 'Method not allowed');
+  return relay(request, `/conversations/${id}/attachments/${attachmentId}`, [access], undefined, false, undefined, true);
+}
+
 async function relay(
   request: NextRequest,
   path: string,
@@ -208,6 +251,7 @@ async function relay(
   action?: string,
   avatar = false,
   query?: URLSearchParams,
+  image = false,
 ) {
   const isGoogleFlow = action === 'google' || action === 'google/callback';
   const secure = new URL(request.url).protocol === 'https:';
@@ -240,7 +284,7 @@ async function relay(
     const upstream = configuredUrl(process.env.BACKEND_API_URL);
     upstream.pathname = `${upstream.pathname.replace(/\/+$/, '')}${path}`;
     if (query) upstream.search = query.toString();
-    const headers = new Headers({ Accept: 'application/json' });
+    const headers = new Headers({ Accept: image ? 'image/webp, application/json' : 'application/json' });
     const cookies = cookieNames.flatMap((name) => {
       const value = request.cookies.get(name)?.value;
       return value === undefined ? [] : [`${name}=${encodeURIComponent(value)}`];
@@ -330,6 +374,16 @@ async function relay(
       if (isGoogleFlow) outgoing.append('Set-Cookie', googleLinkMarker(0, secure));
       outgoing.set('Location', safe);
       return new Response(null, { status: response.status, headers: outgoing });
+    }
+    if (image && response.ok) {
+      if (response.status !== 200 || response.headers.get('Content-Type')?.split(';')[0].trim() !== 'image/webp' || !response.body) {
+        await response.body?.cancel();
+        return failure(502, 'Unexpected attachment response');
+      }
+      outgoing.set('Content-Type', 'image/webp');
+      outgoing.set('X-Content-Type-Options', 'nosniff');
+      outgoing.set('Cross-Origin-Resource-Policy', 'same-origin');
+      return new Response(response.body, { headers: outgoing });
     }
     if (!response.headers.get('Content-Type')?.includes('application/json')) {
       await response.body?.cancel();

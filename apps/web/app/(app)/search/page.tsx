@@ -5,11 +5,12 @@ import { Item } from '@/components/ui/item';
 import { ScreenScroll } from '@/components/screen-scroll';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
-import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Search, UserRoundSearch, X } from 'lucide-react';
 import { useRouter } from 'next/navigation';
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { conversationApi, conversationKeys } from '@/lib/conversation-api';
+import { useUserSearch } from '@/lib/use-user-search';
 import { avatarUrl } from '@/lib/avatar-url';
 import { Avatar } from '@/components/avatar';
 import { ProtectedPage, useActiveProfile } from '@/components/auth-gate';
@@ -24,26 +25,8 @@ function SearchContent() {
   const queryClient = useQueryClient();
   const searchInput = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState('');
-  const [settledTerm, setSettledTerm] = useState('');
-  const term = query.trim().replace(/^@/, '').toLowerCase();
-  const ready = term.length >= 2 && term === settledTerm;
-
-  useEffect(() => {
-    const timeout = setTimeout(() => setSettledTerm(term), 300);
-    return () => clearTimeout(timeout);
-  }, [term]);
-
-  const results = useInfiniteQuery({
-    queryKey: conversationKeys.search(profile.id, term),
-    enabled: ready,
-    initialPageParam: undefined as string | undefined,
-    queryFn: ({ pageParam, signal }) => conversationApi.search(term, pageParam, signal),
-    getNextPageParam: ({ nextCursor }) => nextCursor ?? undefined,
-  });
+  const { term, ready, results, matches } = useUserSearch(profile.id, query);
   const direct = useMutation({ mutationFn: conversationApi.openDirect });
-  const matches = [...new Map(
-    results.data?.pages.flatMap(({ items }) => items.map((person) => [person.id, person] as const)),
-  ).values()];
 
   return (
     <>

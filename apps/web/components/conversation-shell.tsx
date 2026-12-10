@@ -18,6 +18,7 @@ import { ConversationActions } from './conversation-actions';
 import { BottomNav } from './bottom-nav';
 import { EmptyState } from './empty-state';
 import { ErrorAlert } from './error-alert';
+import { NewGroup } from './group-dialogs';
 import { ScreenScroll } from './screen-scroll';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
@@ -33,6 +34,7 @@ function ConversationList({ selectedId, hideSelected }: { selectedId?: string; h
   const [settled, setSettled] = useState('');
   const [archived, setArchived] = useState(false);
   const searchInput = useRef<HTMLInputElement>(null);
+  const loadMoreRef = useRef<HTMLDivElement>(null);
   const term = query.trim();
   const searchReady = term.length >= 2 && term === settled;
 
@@ -60,6 +62,18 @@ function ConversationList({ selectedId, hideSelected }: { selectedId?: string; h
     queryFn: ({ pageParam, signal }) => conversationApi.list(pageParam, signal, term || undefined, archived),
     getNextPageParam: ({ nextCursor }) => nextCursor ?? undefined,
   });
+  const { fetchNextPage, hasNextPage, isFetchNextPageError, isFetchingNextPage } = list;
+  useEffect(() => {
+    const sentinel = loadMoreRef.current;
+    if (!sentinel || !hasNextPage || isFetchingNextPage || isFetchNextPageError) return;
+
+    const root = sentinel.closest<HTMLElement>('[data-slot="scroll-area-viewport"]');
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry?.isIntersecting) void fetchNextPage();
+    }, { root, rootMargin: '160px' });
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [fetchNextPage, hasNextPage, isFetchNextPageError, isFetchingNextPage]);
   const threads = [...new Map(
     list.data?.pages.flatMap(({ items }) => items.map((item) => [item.id, item] as const)),
   ).values()].filter((thread) => !hideSelected || thread.id !== selectedId);
@@ -69,6 +83,7 @@ function ConversationList({ selectedId, hideSelected }: { selectedId?: string; h
       <header className="chat-list-header">
         <h1><span className="brand-mark" aria-hidden="true" /> Chatly</h1>
         <div className="header-actions">
+          <NewGroup accountId={profile.id} />
           <Link href="/profile" aria-label="Your profile">
             <Avatar name={profile.name} photo={avatarUrl(profile.avatar)} size={34} />
           </Link>
@@ -124,7 +139,7 @@ function ConversationList({ selectedId, hideSelected }: { selectedId?: string; h
                 const { name, photo } = conversationTitle(thread, profile.id);
                 const time = thread.lastMessageAt ?? thread.createdAt;
                 const selected = selectedId === thread.id;
-                const threadArchived = thread.archived ?? archived;
+                const threadArchived = thread.archived;
                 const match = thread.matchedMessage;
                 const typing = !match && Boolean(typingByConversation.get(thread.id)?.size);
                 return (
@@ -161,14 +176,21 @@ function ConversationList({ selectedId, hideSelected }: { selectedId?: string; h
                 );
               })}
             </ul>
-            <div className="grid gap-3 p-4">
-              {list.isFetchNextPageError && <ErrorAlert message={list.error.message} />}
-              {list.hasNextPage && (
-                <Button variant="outline" disabled={list.isFetching} onClick={() => void list.fetchNextPage()}>
-                  {list.isFetchingNextPage ? 'Loading…' : 'Load more'}
-                </Button>
-              )}
-            </div>
+            {isFetchNextPageError ? (
+              <div className="grid gap-3 p-4">
+                <ErrorAlert message={list.error.message} />
+                <Button variant="outline" onClick={() => void fetchNextPage()}>Try again</Button>
+              </div>
+            ) : hasNextPage ? (
+              <div ref={loadMoreRef} data-testid="conversation-list-sentinel" className="grid gap-3 p-4">
+                {isFetchingNextPage && (
+                  <div role="status">
+                    <span className="sr-only">Loading more conversations</span>
+                    <Skeleton className="h-14 rounded-xl" />
+                  </div>
+                )}
+              </div>
+            ) : null}
           </>
         ) : term ? (
           <EmptyState icon={<Search size={34} />} title="No matching chats">

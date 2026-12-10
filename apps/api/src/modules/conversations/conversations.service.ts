@@ -6,16 +6,28 @@ import {
 } from '@nestjs/common';
 import { isUUID } from 'class-validator';
 import { Prisma } from '../../generated/prisma/client';
+import type { ConversationRole } from '../../generated/prisma/enums';
 import { PrismaService } from '../../infrastructure/prisma/prisma.service';
 import { ConversationsRateLimitService } from './conversations-rate-limit.service';
 import type { ConversationStateDto } from './dto/conversation-state.dto';
+import type { SharedContentDto } from './dto/shared-content.dto';
 import { requireActiveMember } from './conversation-access';
 
 const publicUserSelect = {
   id: true,
   name: true,
+  username: true,
   avatar: true,
 } satisfies Prisma.UserSelect;
+
+function messageLinks(content: string | null): string[] {
+  const links = new Set<string>();
+  for (const candidate of content?.match(/https?:\/\/[^\s<>"']+/gi) ?? []) {
+    const url = URL.parse(candidate.replace(/[.,!?;:)\]}]+$/, ''));
+    if (url && !url.username && !url.password) links.add(url.href);
+  }
+  return [...links];
+}
 
 const unreadMessage = Prisma.sql`
   m.sequence > cm.last_read_sequence
@@ -32,6 +44,7 @@ const conversationSelect = (userId: string) =>
     id: true,
     type: true,
     name: true,
+    avatar: true,
     lastSequence: true,
     lastMessageAt: true,
     createdAt: true,
@@ -40,6 +53,7 @@ const conversationSelect = (userId: string) =>
       select: {
         user: { select: publicUserSelect },
         lastReadSequence: true,
+        joinedAt: true,
         joinedAfterSequence: true,
         clearedThroughSequence: true,
         archived: true,
@@ -76,22 +90,25 @@ interface ConversationListCursor {
 interface PublicParticipant {
   id: string;
   name: string;
+  username?: string;
   avatar: string | null;
-  role?: 'OWNER' | 'ADMIN' | 'MEMBER';
+  role?: ConversationRole;
 }
 
 export interface ConversationView {
   id: string;
   type: 'DIRECT' | 'GROUP';
   name: string | null;
+  avatar?: string | null;
   participants: PublicParticipant[];
-  myRole?: 'OWNER' | 'ADMIN' | 'MEMBER';
+  myRole?: ConversationRole;
   joinedAfterSequence?: string;
+  membershipJoinedAt?: Date;
   lastSequence: string;
   readPointers: { userId: string; sequence: string }[];
   unreadCount: number;
   matchedMessage?: string;
-  archived?: boolean;
+  archived: boolean;
   clearedThroughSequence?: string;
   lastMessageAt: Date | null;
   createdAt: Date;
@@ -174,6 +191,100 @@ export class ConversationsService {
       }
       throw error;
     }
+  }
+
+  async listSharedContent(
+    userId: string,
+    recipientId: string,
+    dto: SharedContentDto,
+  ) {
+    const peerId = recipientId.toLowerCase();
+    const before = dto.before === undefined ? undefined : BigInt(dto.before);
+    if (before !== undefined && before > 9223372036854775807n) {
+      throw new BadRequestException('Invalid message cursor');
+    }
+    const directKey = [userId, peerId].sort().join(':');
+    const empty = {
+      conversationId: null,
+      items: [],
+      nextCursor: null,
+      hasMore: false,
+    };
+    if (userId === peerId) return empty;
+
+    return this.prisma.$transaction(
+      async (transaction) => {
+        const conversation = await transaction.conversation.findUnique({
+          where: {
+            directKey,
+            type: 'DIRECT',
+            members: { some: { userId: peerId, leftAt: null } },
+          },
+          select: { id: true },
+        });
+        if (!conversation) return empty;
+        const { visibleAfterSequence } = await requireActiveMember(
+          transaction,
+          conversation.id,
+          userId,
+        );
+        const limit = Math.min(dto.limit, 30);
+        const rows = await transaction.message.findMany({
+          where: {
+            conversationId: conversation.id,
+            sequence: { gt: visibleAfterSequence, lt: before },
+            deletedAt: null,
+            hiddenBy: { none: { userId } },
+            ...(dto.kind === 'photos'
+              ? {
+                  type: 'IMAGE',
+                  attachment: { asset: { state: 'ACTIVE', restricted: true } },
+                }
+              : {
+                  type: 'TEXT',
+                  OR: [
+                    { content: { contains: 'https://', mode: 'insensitive' } },
+                    { content: { contains: 'http://', mode: 'insensitive' } },
+                  ],
+                }),
+          },
+          orderBy: { sequence: 'desc' },
+          take: limit + 1,
+          select: {
+            id: true,
+            createdAt: true,
+            sequence: true,
+            content: true,
+            attachment: { select: { id: true } },
+          },
+        });
+        const page = rows.slice(0, limit);
+        const hasMore = rows.length > limit;
+        return {
+          conversationId: conversation.id,
+          items: page.flatMap<{
+            id: string;
+            createdAt: Date;
+            attachmentId: string | null;
+            links: string[];
+          }>(({ id, createdAt, attachment, content }) => {
+            if (dto.kind === 'photos' && attachment)
+              return [
+                { id, createdAt, attachmentId: attachment.id, links: [] },
+              ];
+            const links = messageLinks(content);
+            return links.length
+              ? [{ id, createdAt, attachmentId: null, links }]
+              : [];
+          }),
+          nextCursor: hasMore
+            ? (page.at(-1)?.sequence.toString() ?? null)
+            : null,
+          hasMore,
+        };
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
+    );
   }
 
   async listConversations(
@@ -452,10 +563,17 @@ export class ConversationsService {
       name: conversation.name,
       participants: conversation.members
         .filter(({ user }) => user.id !== userId)
-        .map(({ user, role }) => (group ? { ...user, role } : user)),
+        .map(({ user: { id, name, avatar, username }, role }) => ({
+          id,
+          name,
+          avatar,
+          ...(group && { username, role }),
+        })),
       ...(group && {
+        avatar: conversation.avatar,
         myRole: ownMember?.role,
         joinedAfterSequence: floor.toString(),
+        membershipJoinedAt: ownMember?.joinedAt,
       }),
       readPointers: conversation.members
         .filter(
@@ -469,7 +587,7 @@ export class ConversationsService {
           sequence: lastReadSequence.toString(),
         })),
       unreadCount,
-      ...(ownMember?.archived && { archived: true }),
+      archived: ownMember?.archived ?? false,
       ...(cleared != null && { clearedThroughSequence: cleared.toString() }),
       lastSequence: conversation.lastSequence.toString(),
       lastMessageAt: lastMessage?.createdAt ?? null,

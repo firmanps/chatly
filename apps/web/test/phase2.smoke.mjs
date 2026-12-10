@@ -13,6 +13,7 @@ const dana = { id: 'dana', name: 'Dana Davis', username: 'bob_dana', avatar: nul
 const outsider = { id: 'outsider', name: 'Outside User', avatar: null };
 const date = '2026-12-09T08:00:00.000Z';
 const directRequests = [];
+const conversationCursors = [];
 const searchRequests = [];
 let opened = false;
 let releaseOldSearch;
@@ -136,6 +137,7 @@ async function session(account, viewport, searchFixture = false) {
       return ok(route, { id, type: 'DIRECT', created }, created ? 201 : 200);
     }
     if (pathname === '/api/conversations') {
+      conversationCursors.push(searchParams.get('cursor'));
       const term = searchParams.get('q');
       const onlyArchived = searchParams.get('archived') === '1';
       if (deleted || ((onlyArchived || !term) && onlyArchived !== archived)) return ok(route, collection([]));
@@ -271,8 +273,9 @@ try {
   await second.getByRole('heading', { name: alice.name }).waitFor();
   const list = second.getByRole('region', { name: 'Conversations' });
   await list.waitFor();
-  await list.getByRole('button', { name: 'Load more' }).click();
   await list.getByRole('link', { name: /Dana Davis/ }).waitFor();
+  assert.ok(conversationCursors.includes('list-page-2'));
+  assert.equal(await list.getByRole('button', { name: 'Load more' }).count(), 0);
   assert.equal(await list.getByRole('link', { name: /Alice Lee/ }).count(), 1);
   assert.ok(await second.locator('[data-chat-shell]').evaluate((el) => el.getBoundingClientRect().width > 800));
   assert.deepEqual(directRequests, [[alice.id, bob.id], [bob.id, alice.id]]);

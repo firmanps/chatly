@@ -28,6 +28,7 @@ type ConversationRecord = {
   members: Array<{
     user: { id: string; name: string; avatar: string | null };
     lastReadSequence: bigint;
+    archived: boolean;
   }>;
   messages: Array<{
     id: string;
@@ -195,6 +196,12 @@ describe('ConversationsService', () => {
         createdAt,
         members: [
           {
+            archived: false,
+            lastReadSequence: 0n,
+            user: { id: userId, name: 'Caller', avatar: null },
+          },
+          {
+            archived: true,
             lastReadSequence: 0n,
             user: {
               id: recipientId,
@@ -221,8 +228,12 @@ describe('ConversationsService', () => {
         name: null,
         participants: [{ id: recipientId, name: 'Recipient', avatar: null }],
         lastSequence: '0',
-        readPointers: [{ userId: recipientId, sequence: '0' }],
+        readPointers: [
+          { userId, sequence: '0' },
+          { userId: recipientId, sequence: '0' },
+        ],
         unreadCount: 0,
+        archived: false,
         lastMessageAt: null,
         createdAt,
         lastMessage: null,
