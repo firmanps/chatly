@@ -31,14 +31,19 @@ const conversation = (peer, conversationId = id) => ({
   },
 });
 
-async function session(account, viewport) {
+async function session(account, viewport, searchFixture = false) {
   const context = await browser.newContext({ viewport });
   await context.addCookies([{ url: origin, name: 'chatlySession', value: '1' }]);
   const page = await context.newPage();
   const peer = account === bob ? alice : bob;
   let archived = false;
   let deleted = false;
-  let readSequence = '0';
+  let readSequence = searchFixture ? '40' : '0';
+  const messageAt = (sequence, content = `Incoming message ${sequence}`) => ({
+    ...conversation(peer).lastMessage,
+    id: `message-${sequence}`, conversationId: id, clientMessageId: `client-${sequence}`,
+    senderId: peer.id, sequence: String(sequence), editedAt: null, content,
+  });
   const directConversation = () => ({
     ...conversation(peer),
     archived,
@@ -61,7 +66,7 @@ async function session(account, viewport) {
     }
     await ok(route, cursor ? collection([dana]) : collection([peer], 'search-page-2'));
   });
-  await page.route('**/api/conversations**', (route) => {
+  await page.route('**/api/conversations**', async (route) => {
     const { pathname, searchParams } = new URL(route.request().url());
     if (pathname === '/api/conversations/archived/unread-count') {
       return ok(route, { count: archived && !deleted && readSequence === '0' ? 1 : 0 });
@@ -73,6 +78,27 @@ async function session(account, viewport) {
       archived = action === 'archive';
       if (action === 'delete') deleted = true;
       return ok(route, { conversationId: id, userId: account.id });
+    }
+    if (searchFixture && pathname.endsWith('/messages/search')) {
+      const term = searchParams.get('q');
+      if (term === 'slow') {
+        await new Promise((resolve) => setTimeout(resolve, 850));
+        return ok(route, collection([messageAt(10, 'Slow stale result')])).catch(() => {});
+      }
+      if (term !== 'trail') return ok(route, collection([]));
+      return ok(route, searchParams.has('before')
+        ? collection([messageAt(4, 'Old trail marker')])
+        : collection([messageAt(12, 'Recent trail marker')], '12'));
+    }
+    if (searchFixture && pathname.endsWith('/messages')) {
+      if (searchParams.has('afterSequence')) return ok(route, collection([]));
+      const first = Number(searchParams.get('before') ?? '41') - 1;
+      const items = Array.from({ length: Math.min(first, 30) }, (_, index) => {
+        const sequence = first - index;
+        return messageAt(sequence, sequence === 4 ? 'Old trail marker' : sequence === 12 ? 'Recent trail marker' : undefined);
+      });
+      const last = items.at(-1)?.sequence;
+      return ok(route, collection(items, Number(last) > 1 ? last : null));
     }
     if (pathname.endsWith('/messages')) {
       return ok(route, collection(searchParams.has('afterSequence') ? [] : ['2', '1'].map((sequence) => ({
@@ -246,6 +272,55 @@ try {
   await denied.getByRole('alert').getByText('This conversation is unavailable.').waitFor();
   assert.equal(await denied.getByText('Private fixture').count(), 0);
   console.log('FT18: 404 detail conceals private content, including a stale list row.');
+
+  for (const viewport of [mobile, desktop]) {
+    const page = await session(alice, viewport, true);
+    await page.goto(`${origin}/chat/${id}`);
+    const history = page.getByRole('main', { name: 'Message history' });
+    await history.getByText('Incoming message 40', { exact: true }).waitFor();
+    const scroller = page.locator('[data-slot=scroll-area-viewport]').filter({ has: history });
+    const originalPosition = await scroller.evaluate((el) => {
+      el.scrollTop = Math.round((el.scrollHeight - el.clientHeight) / 2);
+      return el.scrollTop;
+    });
+    const open = page.getByRole('button', { name: 'Search in chat' });
+    const input = page.getByRole('textbox', { name: 'Search messages' });
+    await open.click();
+    await input.fill('tr');
+    await page.getByText('Enter at least three characters.', { exact: true }).waitFor();
+    await input.press('Escape');
+    assert.equal(await scroller.evaluate((el) => el.scrollTop), originalPosition);
+
+    await open.click();
+    const slowStarted = page.waitForRequest((request) => {
+      const url = new URL(request.url());
+      return url.pathname.endsWith('/messages/search') && url.searchParams.get('q') === 'slow';
+    });
+    await input.fill('slow');
+    await slowStarted;
+    await input.fill('missing');
+    await page.getByText('No matching messages.', { exact: true }).waitFor();
+    await input.fill('trail');
+    await page.getByRole('button', { name: /Recent trail marker/ }).waitFor();
+    assert.equal(await page.getByText('Slow stale result').count(), 0);
+    await page.getByRole('button', { name: 'Load more results' }).click();
+    const olderRequest = page.waitForRequest((request) => {
+      const url = new URL(request.url());
+      return url.pathname.endsWith('/messages') && url.searchParams.get('before') === '5';
+    });
+    await page.getByRole('button', { name: /Old trail marker/ }).click();
+    await olderRequest;
+    await history.locator('[data-search-target=true]').getByText('Old trail marker', { exact: true }).waitFor();
+    const oldMessageVisible = await history.getByText('Old trail marker', { exact: true }).evaluate((message) => {
+      const bounds = message.getBoundingClientRect();
+      const viewportBounds = message.closest('[data-slot=scroll-area-viewport]').getBoundingClientRect();
+      return bounds.top >= viewportBounds.top && bounds.bottom <= viewportBounds.bottom;
+    });
+    assert.equal(oldMessageVisible, true);
+    await page.getByRole('button', { name: 'Jump to latest' }).click();
+    await history.getByText('Incoming message 40', { exact: true }).waitFor();
+    console.log(`Message search restores scroll and jumps to an unloaded result at ${viewport.width}px.`);
+  }
 } finally {
   releaseOldSearch();
   await browser.close();

@@ -170,14 +170,14 @@ export async function relayConversations(
   return relay(request, paths[resource], [access], undefined, false, query);
 }
 
-export async function relayMessages(request: NextRequest, id: string) {
+export async function relayMessages(request: NextRequest, id: string, search = false) {
   if (!conversationIdPattern.test(id)) return failure(400, 'Invalid conversation ID');
-  if (request.method !== 'GET' && request.method !== 'POST') {
+  if (request.method !== 'GET' && (search || request.method !== 'POST')) {
     return failure(405, 'Method not allowed');
   }
   const query = new URLSearchParams();
   if (request.method === 'GET') {
-    for (const key of ['before', 'afterSequence', 'limit']) {
+    for (const key of search ? ['q', 'before', 'limit'] : ['before', 'afterSequence', 'limit']) {
       const values = request.nextUrl.searchParams.getAll(key);
       if (values.length > 1) return failure(400, 'Invalid query parameters');
       if (values.length === 1) query.set(key, values[0]);
@@ -186,7 +186,7 @@ export async function relayMessages(request: NextRequest, id: string) {
       return failure(400, 'Choose only one message cursor');
     }
   }
-  return relay(request, `/conversations/${id}/messages`, [access], undefined, false, query);
+  return relay(request, `/conversations/${id}/messages${search ? '/search' : ''}`, [access], undefined, false, query);
 }
 
 export function relayMessageMutation(request: NextRequest, id: string, messageId: string, scope?: 'me') {

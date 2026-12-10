@@ -29,13 +29,18 @@ function ReplyPreview({ message, removed }: { message?: ChatMessage; removed?: b
 export function MessageThread({
   thread,
   accountId,
+  jump,
+  searchOpen,
 }: {
   thread: ReturnType<typeof useMessageThread>;
   accountId: string;
+  jump?: { id: string };
+  searchOpen: boolean;
 }) {
-  const { history, messages, outgoing, markRead, connection } = thread;
+  const { history, messages, outgoing, markRead, connection, isHistorical } = thread;
   const area = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
+  const lastJump = useRef<typeof jump>(undefined);
   const anchor = useRef<{ element: HTMLElement; top: number; pageCount: number } | null>(null);
   const [showJump, setShowJump] = useState(false);
   const [draft, setDraft] = useState('');
@@ -69,12 +74,24 @@ export function MessageThread({
     } else if (pinned.current) {
       element.scrollTop = element.scrollHeight;
     }
-  }, [latest, pageCount, messages.length, outgoing.length]);
+  }, [latest, pageCount, messages.length, outgoing.length, isHistorical]);
+
+  useLayoutEffect(() => {
+    if (!jump || searchOpen || lastJump.current === jump) return;
+    const element = area.current?.querySelector<HTMLElement>('[data-slot=scroll-area-viewport]');
+    const target = element?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(jump.id)}"]`);
+    if (!element || !target) return;
+    lastJump.current = jump;
+    anchor.current = null;
+    pinned.current = false;
+    element.scrollTop += target.getBoundingClientRect().top - element.getBoundingClientRect().top
+      - (element.clientHeight - target.offsetHeight) / 2;
+  }, [jump, searchOpen, messages.length]);
 
   const latestSequence = messages.at(-1)?.sequence;
   useEffect(() => {
     const element = area.current?.querySelector<HTMLElement>('[data-slot=scroll-area-viewport]');
-    if (!element || !latestSequence) return;
+    if (!element || !latestSequence || searchOpen) return;
     let timer: ReturnType<typeof setTimeout>;
 
     function checkVisibleMessages() {
@@ -108,7 +125,7 @@ export function MessageThread({
       window.removeEventListener('online', checkVisibleMessages);
       window.removeEventListener('resize', checkVisibleMessages);
     };
-  }, [connection, latestSequence, markRead, pageCount]);
+  }, [connection, latestSequence, markRead, pageCount, searchOpen]);
 
   function updateScrollState() {
     const element = viewport();
@@ -120,7 +137,12 @@ export function MessageThread({
   function jumpToLatest() {
     const element = viewport();
     pinned.current = true;
+    anchor.current = null;
     setShowJump(false);
+    if (isHistorical) {
+      thread.returnToLatest();
+      return;
+    }
     if (element) element.scrollTop = element.scrollHeight;
   }
 
@@ -220,7 +242,8 @@ export function MessageThread({
                   ? messagesById.get(message.replyTo.id) : undefined;
                 return (
                   <li key={message.id} data-message-id={message.id} data-message-sequence={message.sequence} className={`flex ${own ? 'justify-end' : 'justify-start'}`}>
-                    <div className={`max-w-[85%] rounded-2xl px-3 py-2 text-sm ${own ? 'bg-accent text-accent-foreground' : 'bg-background text-foreground'}`}>
+                    <div data-search-target={jump?.id === message.id ? 'true' : undefined}
+                      className={`max-w-[85%] rounded-2xl px-3 py-2 text-sm ${own ? 'bg-accent text-accent-foreground' : 'bg-background text-foreground'} data-[search-target=true]:ring-2 data-[search-target=true]:ring-ring`}>
                       {!message.deletedAt && message.replyTo && (
                         <ReplyPreview message={quoted} removed={Boolean(message.replyTo.deletedAt || quoted?.deletedAt)} />
                       )}
@@ -273,7 +296,7 @@ export function MessageThread({
             </ol>
           </main>
         </ScrollArea>
-        {showJump && (
+        {(showJump || isHistorical) && (
           <Button variant="outline" className="absolute right-3 bottom-3 z-10" onClick={jumpToLatest}>
             <ArrowDown aria-hidden="true" /> Jump to latest
           </Button>
