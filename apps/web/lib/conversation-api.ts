@@ -72,6 +72,8 @@ export const conversationKeys = {
   detail: (accountId: string, id: string) => [...conversationDetailsKey(accountId), id] as const,
   messages: (accountId: string, id: string) =>
     ['account', accountId, 'messages', id] as const,
+  messageSearch: (accountId: string, id: string) =>
+    ['account', accountId, 'messages', id, 'search'] as const,
   search: (accountId: string, term: string) =>
     ['account', accountId, 'user-search', term] as const,
 };
@@ -102,6 +104,10 @@ export const conversationApi = {
   history: (id: string, before: string | undefined, signal: AbortSignal) =>
     unwrap(apiClient.get<Envelope<Page<ChatMessage>>>(`/conversations/${encodeURIComponent(id)}/messages`, {
       params: { limit: 30, before }, signal,
+    })),
+  searchMessages: (id: string, q: string, before: string | undefined, signal: AbortSignal) =>
+    unwrap(apiClient.get<Envelope<Page<ChatMessage>>>(`/conversations/${encodeURIComponent(id)}/messages/search`, {
+      params: { q, before, limit: 20 }, signal,
     })),
   catchUp: (id: string, afterSequence: string, signal: AbortSignal) =>
     unwrap(apiClient.get<Envelope<CatchUpPage>>(`/conversations/${encodeURIComponent(id)}/messages`, {

@@ -185,14 +185,18 @@ export function ChatSocketProvider({ accountId, children }: { accountId: string;
       queryClient.removeQueries({ queryKey: conversationKeys.messages(accountId, event.conversationId) });
       onConversationUpdated(event);
     }
-    function onMessageChanged() {
+    function onMessageChanged(event?: Room) {
       void queryClient.invalidateQueries({ queryKey: conversationKeys.list(accountId) });
+      if (event) void queryClient.invalidateQueries({ queryKey: conversationKeys.messageSearch(accountId, event.conversationId) });
+    }
+    function onNewMessage(event: Room) {
+      void queryClient.invalidateQueries({ queryKey: conversationKeys.messageSearch(accountId, event.conversationId) });
     }
     function onRead(event: ReadReceipt) {
       if (event.userId === accountId) onMessageChanged();
     }
     function onHidden(event: HiddenMessageEvent) {
-      if (event.userId === accountId) onMessageChanged();
+      if (event.userId === accountId) onMessageChanged(event);
     }
     function onState(event: ConversationStateEvent) {
       if (event.userId === accountId) onConversationUpdated(event);
@@ -203,6 +207,7 @@ export function ChatSocketProvider({ accountId, children }: { accountId: string;
     socket.on('connect_error', onConnectError);
     socket.on('conversation:updated', onConversationUpdated);
     socket.on('conversation:state', onState);
+    socket.on('message:new', onNewMessage);
     socket.on('message:updated', onMessageChanged);
     socket.on('message:deleted', onMessageChanged);
     socket.on('message:read', onRead);
@@ -217,6 +222,7 @@ export function ChatSocketProvider({ accountId, children }: { accountId: string;
       socket.off('connect_error', onConnectError);
       socket.off('conversation:updated', onConversationUpdated);
       socket.off('conversation:state', onState);
+      socket.off('message:new', onNewMessage);
       socket.off('message:updated', onMessageChanged);
       socket.off('message:deleted', onMessageChanged);
       socket.off('message:read', onRead);

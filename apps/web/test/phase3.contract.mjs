@@ -43,6 +43,25 @@ test('history uses exclusive cursors and the text fallback preserves its UUID', 
   assert.equal((await relayMessages(makeRequest('', 'POST'), id)).status, 200);
 });
 
+test('in-chat search forwards only the search term and pagination through the access cookie', async (t) => {
+  const request = (query, method = 'GET') => {
+    const nextUrl = new URL(`/api/conversations/${id}/messages/search?${query}`, origin);
+    return Object.assign(new Request(nextUrl, { method }), {
+      nextUrl, cookies: { get: (name) => ({ value: name === 'accessToken' ? 'fixture' : 'ignored' }) },
+    });
+  };
+  const upstream = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url.pathname, `/conversations/${id}/messages/search`);
+    assert.deepEqual(Object.fromEntries(url.searchParams), { q: 'old trail', before: '20', limit: '10' });
+    assert.equal(options.headers.get('Cookie'), 'accessToken=fixture');
+    return Response.json({ success: true, data: { items: [], hasMore: false, nextCursor: null } });
+  });
+  assert.equal((await relayMessages(request('q=one&q=two'), id, true)).status, 400);
+  assert.equal((await relayMessages(request('q=one', 'POST'), id, true)).status, 405);
+  assert.equal(upstream.mock.callCount(), 0);
+  assert.equal((await relayMessages(request('q=old+trail&before=20&limit=10&afterSequence=1'), id, true)).status, 200);
+});
+
 test('read relay preserves the sequence string and requires same-origin CSRF', async (t) => {
   const payload = { sequence: '9007199254740993' };
   const request = (requestOrigin) => Object.assign(new Request(`${origin}/api/conversations/${id}/read`, {

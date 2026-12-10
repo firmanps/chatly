@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useChatSocket } from '@/components/chat-socket';
 import { AuthError } from './auth-api';
 import { compareSequence, mergeMessages, mergeReadPointer, type ChatMessage, type ReadPointer, type ReadReceipt, type TextPayload } from './chat-messages';
-import { conversationApi, conversationHistoryStart, conversationKeys, type HiddenMessageEvent } from './conversation-api';
+import { conversationApi, conversationHistoryStart, conversationKeys, type HiddenMessageEvent, type Page } from './conversation-api';
 import { useChatActivity } from './use-chat-activity';
 
 type Outgoing = TextPayload & {
@@ -18,10 +18,15 @@ export function isConversationUnavailable(error: unknown) {
   return error instanceof AuthError && [403, 404].includes(error.status);
 }
 
-function historyOptions(accountId: string, id: string, membershipStart: string) {
+function historyKey(accountId: string, id: string, membershipStart: string) {
+  return [...conversationKeys.messages(accountId, id), membershipStart] as const;
+}
+
+function historyOptions(accountId: string, id: string, membershipStart: string, before?: string) {
+  const key = historyKey(accountId, id, membershipStart);
   return infiniteQueryOptions({
-    queryKey: [...conversationKeys.messages(accountId, id), membershipStart] as const,
-    initialPageParam: undefined as string | undefined,
+    queryKey: before ? [...key, 'before', before] as const : key,
+    initialPageParam: before,
     queryFn: ({ pageParam, signal }) => conversationApi.history(id, pageParam, signal),
     getNextPageParam: ({ nextCursor }) => nextCursor ?? undefined,
     gcTime: 0,
@@ -40,6 +45,7 @@ export function useMessageThread(accountId: string, id: string, membershipStart:
   const [syncError, setSyncError] = useState('');
   const [syncAttempt, setSyncAttempt] = useState(0);
   const [joinedId, setJoinedId] = useState<string>();
+  const [historyWindow, setHistoryWindow] = useState<{ before?: string; page: Page<ChatMessage> }>();
   const [liveReadPointers, setLiveReadPointers] = useState<Record<string, string>>({});
   const readPointers = serverPointers.reduce(mergeReadPointer, liveReadPointers);
   const readSequence = readPointers[accountId] ?? membershipStart;
@@ -49,7 +55,13 @@ export function useMessageThread(accountId: string, id: string, membershipStart:
   const pendingReads = useRef(new Set<string>());
   const lifetime = useRef<AbortController | null>(null);
   const inFlight = useRef(new Set<string>());
-  const history = useInfiniteQuery({ ...historyOptions(accountId, id, membershipStart), enabled: !denied });
+  const before = historyWindow?.before;
+  const history = useInfiniteQuery({
+    ...historyOptions(accountId, id, membershipStart, before),
+    enabled: !denied,
+    initialData: historyWindow && { pages: [historyWindow.page], pageParams: [before] },
+    refetchOnMount: !historyWindow,
+  });
   const unavailable = denied || isConversationUnavailable(history.error);
   const connectedRoom = !unavailable && connection === 'online' && socket.id === joinedId ? joinedId : undefined;
   const activity = useChatActivity(id, connectedRoom, peerId);
@@ -151,6 +163,7 @@ export function useMessageThread(accountId: string, id: string, membershipStart:
       confirmedSequence.current = confirmed;
       synced = true;
       accept(buffered.splice(0));
+      void queryClient.invalidateQueries({ queryKey: [...historyKey(accountId, id, membershipStart), 'before'] });
       setSyncError('');
     }
 
@@ -330,15 +343,35 @@ export function useMessageThread(accountId: string, id: string, membershipStart:
   const oldestLoaded = history.hasNextPage ? loadedPages.at(-1)?.items.at(-1)?.sequence : undefined;
   const merged = mergeMessages(...loadedPages.map(({ items }) => items), live);
   const messages = merged.filter(({ id, sequence }) => !hiddenIds.has(id) &&
-    (!oldestLoaded || compareSequence(sequence, oldestLoaded) >= 0));
+    (!oldestLoaded || compareSequence(sequence, oldestLoaded) >= 0) &&
+    (!before || compareSequence(sequence, before) < 0));
   const ownIds = new Set(
     merged.filter(({ senderId }) => senderId === accountId).map(({ clientMessageId }) => clientMessageId),
   );
 
+  async function openSearchResult(target: ChatMessage, signal: AbortSignal) {
+    const session = lifetime.current?.signal;
+    if (!session || session.aborted || unavailable || target.conversationId !== id || hiddenIds.has(target.id)) return false;
+    const loaded = messages.find((message) => message.id === target.id);
+    if (loaded) return !loaded.deletedAt;
+
+    // History's cursor is exclusive, so the target is the first item in this window.
+    const sequence = BigInt(target.sequence);
+    const cursor = sequence < BigInt('9223372036854775807') ? (sequence + BigInt(1)).toString() : undefined;
+    const requestSignal = AbortSignal.any([session, signal]);
+    const page = await conversationApi.history(id, cursor, requestSignal);
+    if (requestSignal.aborted || !page.items.some((message) => message.id === target.id && !message.deletedAt)) return false;
+    setHistoryWindow({ before: cursor, page });
+    return true;
+  }
+
   return {
     history,
     messages,
-    outgoing: outgoing.filter(({ clientMessageId }) => !ownIds.has(clientMessageId)),
+    outgoing: before ? [] : outgoing.filter(({ clientMessageId }) => !ownIds.has(clientMessageId)),
+    isHistorical: Boolean(before),
+    returnToLatest: () => setHistoryWindow(undefined),
+    openSearchResult,
     connection,
     syncError,
     retrySync,

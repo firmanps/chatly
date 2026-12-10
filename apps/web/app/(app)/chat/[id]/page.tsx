@@ -1,10 +1,12 @@
 ﻿'use client';
 
 import { useQuery } from '@tanstack/react-query';
+import { Search, X } from 'lucide-react';
 import Link from 'next/link';
-import { Suspense, use } from 'react';
+import { Suspense, use, useEffect, useRef, useState } from 'react';
 import { AuthError } from '@/lib/auth-api';
 import { avatarUrl } from '@/lib/avatar-url';
+import type { ChatMessage } from '@/lib/chat-messages';
 import {
   conversationApi,
   conversationKeys,
@@ -18,6 +20,7 @@ import { Avatar } from '@/components/avatar';
 import { BackLink } from '@/components/back-link';
 import { ConversationShell } from '@/components/conversation-shell';
 import { MessageThread } from '@/components/message-thread';
+import { MessageSearch } from '@/components/message-search';
 import { ErrorAlert } from '@/components/error-alert';
 import { AppPageSkeleton } from '@/components/page-skeleton';
 import { ScreenScroll } from '@/components/screen-scroll';
@@ -76,6 +79,29 @@ function ActiveConversation({ conversation, accountId }: { conversation: Convers
     ? conversation.participants.find(({ id }) => id !== accountId)?.id
     : undefined;
   const thread = useMessageThread(accountId, id, membershipStart, conversation.readPointers ?? [], peerId);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [jump, setJump] = useState<{ id: string }>();
+  const searchButton = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!jump) return;
+    const timer = setTimeout(() => setJump(undefined), 3000);
+    return () => clearTimeout(timer);
+  }, [jump]);
+
+  function closeSearch() {
+    setSearchOpen(false);
+    searchButton.current?.focus({ preventScroll: true });
+  }
+
+  async function selectSearchResult(message: ChatMessage, signal: AbortSignal) {
+    const opened = await thread.openSearchResult(message, signal);
+    if (!opened || signal.aborted) return false;
+    setJump({ id: message.id });
+    closeSearch();
+    return true;
+  }
+
   if (thread.denied) {
     return (
       <ConversationShell selectedId={id} hideSelected>
@@ -100,12 +126,28 @@ function ActiveConversation({ conversation, accountId }: { conversation: Convers
       <header className="conversation-header">
         <BackLink />
         <Avatar name={name} photo={avatarUrl(photo)} size={40} />
-        <div className="min-w-0">
+        <div className="min-w-0 flex-1">
           <h1 className="truncate font-semibold">{name}</h1>
           <p role="status" className="truncate empty:hidden" data-chat-activity>{activity}</p>
         </div>
+        {conversation.type === 'DIRECT' && (
+          <Button ref={searchButton} type="button" variant="ghost" size="icon" className="icon-button me-2"
+            aria-label={searchOpen ? 'Close message search' : 'Search in chat'} aria-expanded={searchOpen}
+            aria-controls={searchOpen ? 'thread-message-search' : undefined}
+            onClick={() => searchOpen ? closeSearch() : setSearchOpen(true)}>
+            {searchOpen ? <X aria-hidden="true" /> : <Search aria-hidden="true" />}
+          </Button>
+        )}
       </header>
-      <MessageThread thread={thread} accountId={accountId} />
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        <div inert={searchOpen} className="flex min-h-0 flex-1 flex-col">
+          <MessageThread thread={thread} accountId={accountId} jump={jump} searchOpen={searchOpen} />
+        </div>
+        {searchOpen && (
+          <MessageSearch conversationId={id} accountId={accountId} membershipStart={membershipStart}
+            hiddenIds={thread.hiddenIds} onSelect={selectSearchResult} onClose={closeSearch} />
+        )}
+      </div>
     </ConversationShell>
   );
 }
