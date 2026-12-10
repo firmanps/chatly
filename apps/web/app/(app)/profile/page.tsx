@@ -11,6 +11,7 @@ import { Camera, LogOut, Mail, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { useRef, useState, type FormEvent } from 'react';
 import { AuthError, logout } from '@/lib/auth-api';
 import { profileApi } from '@/lib/profile-api';
+import { usernameInput } from '@/lib/username';
 import { avatarUrl } from '@/lib/avatar-url';
 import { useAuthAction } from '@/lib/use-auth-action';
 import { Avatar } from '@/components/avatar';
@@ -28,6 +29,7 @@ const avatarRequirements = 'Choose a JPEG, PNG, or WebP image up to 2 MiB.';
 function ProfileContent() {
   const { profile, updateProfile } = useActiveProfile();
   const [draft, setDraft] = useState<string | null>(null);
+  const [usernameDraft, setUsernameDraft] = useState<string | null>(null);
   const [preview, setPreview] = useState<string>();
   const [selectedPhoto, setSelectedPhoto] = useState<File>();
   const [progress, setProgress] = useState(0);
@@ -37,18 +39,25 @@ function ProfileContent() {
   const file = useRef<HTMLInputElement>(null);
   const photoButton = useRef<HTMLButtonElement>(null);
   const name = draft ?? profile.name;
+  const username = usernameDraft ?? profile.username;
+  const nextUsername = username.toLowerCase();
+  const changed = name.trim() !== profile.name || nextUsername !== profile.username;
   const verified = Boolean(profile.emailVerifiedAt);
   const VerificationIcon = verified ? ShieldCheck : ShieldAlert;
 
-  function saveName(event: FormEvent<HTMLFormElement>) {
+  function saveProfile(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const nextName = name.trim();
-    if (!nextName || nextName === profile.name) return;
+    if (!nextName || !changed) return;
     void action.run(async () => {
-      const update = await profileApi.updateName(nextName);
+      const update = await profileApi.update({
+        ...(nextName !== profile.name && { name: nextName }),
+        ...(nextUsername !== profile.username && { username: nextUsername }),
+      });
       updateProfile(update);
       setDraft(null);
-      toast.success('name updated.');
+      setUsernameDraft(null);
+      toast.success('Profile updated.');
     });
   }
 
@@ -138,7 +147,7 @@ function ProfileContent() {
           {photoAction.error && <ErrorAlert message={photoAction.error} />}
         </div>
         <div className="profile-fields">
-          <form onSubmit={saveName} aria-busy={action.pending}>
+          <form onSubmit={saveProfile} aria-busy={action.pending}>
             <Field
               label="Name"
               maxLength={50}
@@ -147,6 +156,8 @@ function ProfileContent() {
               onChange={(event) => setDraft(event.target.value)}
               required
             />
+            <Field label="Username" value={username} disabled={pending}
+              onChange={(event) => setUsernameDraft(event.target.value)} {...usernameInput} required />
             <div className="profile-email">
               <span>Email</span>
               <div>
@@ -157,7 +168,7 @@ function ProfileContent() {
             <Button
               type="submit"
               className="primary"
-              disabled={pending || !name.trim() || name.trim() === profile.name}
+              disabled={pending || !name.trim() || !changed}
             >
               Save changes
             </Button>

@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import type { FormEvent } from 'react';
 import { authApi } from '@/lib/auth-api';
+import { usernameInput } from '@/lib/username';
 import { otpResendDelay, saveAuthFlow } from '@/lib/auth-flow';
 import { useAuthAction } from '@/lib/use-auth-action';
 import { AuthFrame } from '@/components/auth-frame';
@@ -21,6 +22,7 @@ export default function RegisterPage() {
     void run(async () => {
       const result = await authApi.register(
         String(data.get('name')).trim(),
+        String(data.get('username')).toLowerCase(),
         String(data.get('email')).trim(),
         String(data.get('password')),
       );
@@ -44,6 +46,8 @@ export default function RegisterPage() {
           placeholder="Your name"
           required
         />
+        <Field label="Username" name="username" autoComplete="username"
+          placeholder="e.g. budi_santoso" {...usernameInput} required />
         <EmailField />
         <Field
           label="Password"

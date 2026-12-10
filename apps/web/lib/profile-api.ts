@@ -2,7 +2,7 @@ import { isAxiosError } from 'axios';
 import { apiClient } from './api-client';
 import { AuthError, type AuthProfile } from './auth-api';
 
-type ProfileUpdate = Pick<AuthProfile, 'id' | 'name' | 'avatar'>;
+type ProfileUpdate = Pick<AuthProfile, 'id' | 'name' | 'username' | 'avatar'>;
 type Envelope<T> = { success: boolean; data: T; message?: string | string[] };
 const csrf = { 'X-CSRF-Protection': '1' };
 
@@ -27,8 +27,8 @@ async function unwrap<T>(request: Promise<{ data: Envelope<T> }>): Promise<T> {
 }
 
 export const profileApi = {
-  updateName: (name: string) =>
-    unwrap(apiClient.patch<Envelope<ProfileUpdate>>('/users/me', { name }, { headers: csrf })),
+  update: (fields: Partial<Pick<AuthProfile, 'name' | 'username'>>) =>
+    unwrap(apiClient.patch<Envelope<ProfileUpdate>>('/users/me', fields, { headers: csrf })),
   uploadAvatar: (file: File, onProgress: (percent: number) => void) => {
     const body = new FormData();
     body.append('file', file);

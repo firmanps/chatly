@@ -7,9 +7,9 @@ const executablePath = process.env.CHATLY_CHROMIUM_PATH ||
 const browser = await chromium.launch({ executablePath });
 const id = '4b24804e-63e4-46f2-aaa0-e8afdeabe665';
 const extraId = '27f59558-b7f2-4dbc-ab63-c5dd66bb864b';
-const alice = { id: 'alice', name: 'Alice Lee', avatar: null };
-const bob = { id: 'bob', name: 'Bob Smith', avatar: null };
-const dana = { id: 'dana', name: 'Dana Davis', avatar: null };
+const alice = { id: 'alice', name: 'Alice Lee', username: 'alice_lee', avatar: null };
+const bob = { id: 'bob', name: 'Bob Smith', username: 'bob_smith', avatar: null };
+const dana = { id: 'dana', name: 'Dana Davis', username: 'bob_dana', avatar: null };
 const outsider = { id: 'outsider', name: 'Outside User', avatar: null };
 const date = '2026-12-09T08:00:00.000Z';
 const directRequests = [];
@@ -36,6 +36,7 @@ async function session(account, viewport, searchFixture = false) {
   await context.addCookies([{ url: origin, name: 'chatlySession', value: '1' }]);
   const page = await context.newPage();
   const peer = account === bob ? alice : bob;
+  let currentProfile = { ...account, email: `${account.id}@example.test`, emailVerifiedAt: date };
   let archived = false;
   let deleted = false;
   let readSequence = searchFixture ? '40' : '0';
@@ -50,15 +51,21 @@ async function session(account, viewport, searchFixture = false) {
     unreadCount: readSequence === '0' ? 2 : 0,
     readPointers: [{ userId: account.id, sequence: readSequence }],
   });
-  await page.route('**/api/auth/me', (route) =>
-    ok(route, { ...account, email: `${account.id}@example.test`, emailVerifiedAt: date }),
-  );
+  await page.route('**/api/auth/me', (route) => ok(route, currentProfile));
+  await page.route('**/api/auth/google/status', (route) => ok(route, { linked: false, hasPassword: true }));
+  await page.route('**/api/users/me', (route) => {
+    const payload = route.request().postDataJSON();
+    assert.equal(route.request().headers()['x-csrf-protection'], '1');
+    if (payload.username === 'taken_name') return route.fulfill({ status: 409, json: { success: false, message: 'Username is already taken' } });
+    currentProfile = { ...currentProfile, ...payload };
+    return ok(route, currentProfile);
+  });
   await page.route('**/api/users/search?*', async (route) => {
     const { searchParams } = new URL(route.request().url());
     const term = searchParams.get('q');
     const cursor = searchParams.get('cursor');
     searchRequests.push([term, cursor]);
-    if (term === 'Bo') {
+    if (term === 'bo') {
       await oldSearch;
       await ok(route, collection([{ id: 'old', name: 'Old search result', avatar: null }]))
         .catch(() => {});
@@ -161,6 +168,15 @@ try {
   const mobile = { width: 360, height: 740 };
   const desktop = { width: 1280, height: 820 };
   const first = await session(alice, mobile);
+  await first.goto(`${origin}/profile`);
+  const username = first.getByRole('textbox', { name: 'Username', exact: true });
+  await username.fill('Taken_Name');
+  await first.getByRole('button', { name: 'Save changes' }).click();
+  await first.getByText('Username is already taken', { exact: true }).waitFor();
+  await username.fill('New_Alice');
+  await first.getByRole('button', { name: 'Save changes' }).click();
+  await first.getByText('Profile updated.', { exact: true }).waitFor();
+  assert.equal(await username.inputValue(), 'new_alice');
   await first.goto(`${origin}/chats`);
   await first.getByRole('link', { name: /Bob Smith/ }).getByLabel('2 unread messages').waitFor();
   const chatSearch = first.getByRole('textbox', { name: 'Search names or messages' });
@@ -207,20 +223,21 @@ try {
   assert.equal(await chatSearch.isVisible(), true);
   console.log('Chat search appears under the header without autofocus and searches in /chats.');
   await first.goto(`${origin}/search`);
-  const search = first.getByRole('textbox', { name: 'Search by name' });
+  const search = first.getByRole('textbox', { name: 'Search by username' });
   await search.fill('B');
-  await first.getByText('Enter at least two characters of a name to start a private conversation.').waitFor();
+  await first.getByText('Enter at least two characters of a username to start a private conversation.').waitFor();
   await new Promise((resolve) => setTimeout(resolve, 350));
   assert.equal(searchRequests.length, 0);
-  const oldRequest = first.waitForRequest((request) => new URL(request.url()).searchParams.get('q') === 'Bo');
+  const oldRequest = first.waitForRequest((request) => new URL(request.url()).searchParams.get('q') === 'bo');
   await search.fill('Bo');
   await oldRequest;
-  await search.fill('Bob');
+  await search.fill('@Bob');
+  await first.getByText('@bob_smith', { exact: true }).waitFor();
   await first.getByRole('button', { name: bob.name }).waitFor();
   releaseOldSearch();
   await first.getByRole('button', { name: 'Load more' }).click();
   await first.getByRole('button', { name: dana.name }).waitFor();
-  assert.ok(searchRequests.some(([term, cursor]) => term === 'Bob' && cursor === 'search-page-2'));
+  assert.ok(searchRequests.some(([term, cursor]) => term === 'bob' && cursor === 'search-page-2'));
   assert.equal(await first.getByText('Old search result').count(), 0);
   assert.equal(await first.getByRole('button', { name: bob.name }).count(), 1);
   await Promise.all([
@@ -248,7 +265,7 @@ try {
 
   const second = await session(bob, desktop);
   await second.goto(`${origin}/search`);
-  await second.getByRole('textbox', { name: 'Search by name' }).fill('Alice');
+  await second.getByRole('textbox', { name: 'Search by username' }).fill('Alice');
   await second.getByRole('button', { name: alice.name }).click();
   await second.waitForURL(`**/chat/${id}`);
   await second.getByRole('heading', { name: alice.name }).waitFor();

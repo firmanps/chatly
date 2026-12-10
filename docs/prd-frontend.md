@@ -101,7 +101,7 @@ Pencarian pada beranda Chats mencari nama dan pesan di seluruh percakapan milik 
 | `/reset-password`        | Publik               | Form reset sesuai kontrak aktual     |
 | `/chat`                  | Auth                 | Daftar conversation, empty state     |
 | `/chat/[conversationId]` | Auth                 | Riwayat, composer, detail lawan/grup |
-| `/profile`               | Auth                 | Nama, avatar, logout                 |
+| `/profile`               | Auth                 | Nama, username, avatar, logout       |
 | `/notifications`         | Auth                 | Inbox P2                             |
 
 Route UI tidak harus sama dengan path backend. Gunakan modal/drawer untuk new chat, pencarian user, create group, detail group, edit profil dan konfirmasi delete/logout. Navigasi URL chat harus mendukung refresh dan back/forward tanpa kehilangan sesi.
@@ -145,12 +145,18 @@ Refresh: interceptor hanya untuk protected request yang gagal karena autentikasi
 | ID    | Requirement     | Acceptance criteria                                                                                                  |
 | ----- | --------------- | -------------------------------------------------------------------------------------------------------------------- |
 | F-U01 | Current profile | Tampilkan data profil sendiri dari API existing                                                                      |
-| F-U02 | Update nama     | PATCH `/users/me`; trim/validasi sesuai DTO; error inline; refresh cache profil                                      |
-| F-U03 | Search user     | Minimal 2 karakter, debounce usulan 300 ms, cursor pagination, cancel stale requests; render id/name/avatar saja     |
+| F-U02 | Update profil   | PATCH `/users/me` untuk display name dan username. Tampilkan error inline untuk konflik username. |
+| F-U03 | Search user     | Prefix username case-insensitive, minimal 2 karakter, debounce 300 ms, cursor pagination, cancel stale requests; render avatar, display name dan @username |
 | F-U04 | Public profile  | GET `/users/:id`; jangan mengekspos email privat                                                                     |
 | F-U05 | Avatar          | P2: upload field `file` melalui PATCH `/users/me/avatar`; 2 MiB maksimum, JPEG/PNG/WebP statis; preview dan progress |
 
 Di `/profile`, status email terverifikasi berasal dari `emailVerifiedAt` pada `/api/auth/me`. Reset password memakai kode email dan form inline. Setelah reset, NestJS mencabut semua sesi dan frontend membuat sesi baru dengan password yang baru dimasukkan agar pengguna tetap di profil. Jika login ulang gagal, pengguna masuk kembali melalui halaman login.
+
+Registrasi lokal mewajibkan username 3–40 huruf, angka atau garis bawah. Username disimpan lowercase, sedangkan display name boleh sama antar pengguna. Akun lama dan akun baru dari Google mendapat username otomatis yang dapat diubah lewat `/profile`. Konflik username tampil sebagai error pada registrasi atau penyimpanan profil. Jika konflik terjadi setelah verifikasi OTP, pengguna dapat kembali ke registrasi untuk memilih username lain.
+
+`/search` mengirim prefix username melalui BFF dan menerima avatar, display name dan username publik. Awalan `@` boleh diketik. Pencarian di beranda `/chats` tetap memakai nama percakapan dan isi pesan.
+
+**Verifikasi username, 10 Desember 2026.** Lint, typecheck, build web, dan 9 tes kontrak Phase 2–3 lulus. Smoke Chrome Phase 2 memakai API simulasi dan mencakup pencarian prefix, pembatalan hasil lama, pagination, tampilan `@username`, HTTP 409 saat menyimpan profil, dan penyimpanan username lowercase. Regresi browser mencakup daftar chat, baca/unread, arsip, hapus chat, serta navigasi dari hasil pencarian pesan lama. Suite API dengan PostgreSQL/Redis uji lulus 41/41, termasuk alur Google dengan provider simulasi dan pengiriman pesan Socket.IO.
 
 Penautan Google memakai `GET /api/auth/google/status` untuk status akun dan `POST /api/auth/google/link` untuk konfirmasi password lokal. NestJS memeriksa sesi, password, dan email Google. Callback penautan yang sukses kembali ke `/profile`.
 
@@ -235,7 +241,7 @@ Path pada tabel adalah kontrak upstream NestJS (relatif terhadap base API aktual
 | Method | Endpoint                                                  | Penggunaan                                            |
 | ------ | --------------------------------------------------------- | ----------------------------------------------------- |
 | GET    | `/auth/me`                                                | Bootstrap session (verifikasi)                        |
-| PATCH  | `/users/me`                                               | Update nama                                           |
+| PATCH  | `/users/me`                                               | Update display name dan/atau username                 |
 | GET    | `/users/search?q=...&limit=20&cursor=...`                 | Search user                                           |
 | GET    | `/users/:id`                                              | Public profile                                        |
 | POST   | `/conversations/direct`                                   | Create/open direct `{recipientId}`                    |

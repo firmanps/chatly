@@ -1,28 +1,27 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { isUUID } from 'class-validator';
-import { Prisma } from 'src/generated/prisma/client';
+import { Prisma } from '../../generated/prisma/client';
 import { PrismaService } from '../../infrastructure/prisma/prisma.service';
 import { UsersRateLimitService } from './users-rate-limit.service';
+import { usernamePattern } from '../../common/username';
+import type { UpdateProfileDto } from './dto/update-profile.dto';
 
 const publicUserSelect = {
   id: true,
   name: true,
+  username: true,
   avatar: true,
 } satisfies Prisma.UserSelect;
 
 export interface PublicUser {
   id: string;
   name: string;
+  username: string;
   avatar: string | null;
-}
-
-interface SearchCursor {
-  name: string;
-  id: string;
 }
 
 export interface SearchUsersResult {
@@ -38,12 +37,30 @@ export class UsersService {
     private readonly rateLimit: UsersRateLimitService,
   ) {}
 
-  async updateProfile(userId: string, name: string): Promise<PublicUser> {
-    return this.prisma.user.update({
-      where: { id: userId },
-      data: { name },
-      select: publicUserSelect,
-    });
+  async updateProfile(
+    userId: string,
+    { name, username }: UpdateProfileDto,
+  ): Promise<PublicUser> {
+    if (name === undefined && username === undefined)
+      throw new BadRequestException('Provide a name or username');
+    try {
+      return await this.prisma.user.update({
+        where: { id: userId },
+        data: {
+          ...(name !== undefined && { name }),
+          ...(username !== undefined && { username }),
+        },
+        select: publicUserSelect,
+      });
+    } catch (error) {
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002'
+      ) {
+        throw new ConflictException('Username is already taken');
+      }
+      throw error;
+    }
   }
 
   async search(
@@ -59,18 +76,16 @@ export class UsersService {
     const where: Prisma.UserWhereInput = {
       emailVerifiedAt: { not: null },
       id: { not: userId },
-      name: { contains: query, mode: 'insensitive' },
-      ...(position && {
-        OR: [
-          { name: { gt: position.name } },
-          { name: position.name, id: { gt: position.id } },
-        ],
-      }),
+      // Stored usernames are lowercase. LIKE can use the prefix index; "_" is literal here.
+      username: {
+        startsWith: query.toLowerCase().replace(/_/g, '\\_'),
+        ...(position && { gt: position }),
+      },
     };
 
     const rows = await this.prisma.user.findMany({
       where,
-      orderBy: [{ name: 'asc' }, { id: 'asc' }],
+      orderBy: { username: 'asc' },
       take: limit + 1,
       select: publicUserSelect,
     });
@@ -83,7 +98,7 @@ export class UsersService {
       hasMore,
       nextCursor:
         hasMore && lastItem
-          ? this.encodeCursor({ name: lastItem.name, id: lastItem.id })
+          ? Buffer.from(lastItem.username).toString('base64url')
           : null,
     };
   }
@@ -97,31 +112,13 @@ export class UsersService {
     return user;
   }
 
-  private encodeCursor(cursor: SearchCursor): string {
-    return Buffer.from(JSON.stringify(cursor)).toString('base64url');
-  }
-
-  private decodeCursor(cursor: string): SearchCursor {
-    try {
-      const parsed: unknown = JSON.parse(
-        Buffer.from(cursor, 'base64url').toString('utf8'),
-      );
-      if (
-        typeof parsed === 'object' &&
-        parsed !== null &&
-        'name' in parsed &&
-        typeof parsed.name === 'string' &&
-        parsed.name.length > 0 &&
-        parsed.name.length <= 50 &&
-        'id' in parsed &&
-        typeof parsed.id === 'string' &&
-        isUUID(parsed.id)
-      ) {
-        return { name: parsed.name, id: parsed.id };
-      }
-    } catch {
-      throw new BadRequestException('Invalid search cursor');
-    }
+  private decodeCursor(cursor: string): string {
+    const username = Buffer.from(cursor, 'base64url').toString('utf8');
+    if (
+      usernamePattern.test(username) &&
+      Buffer.from(username).toString('base64url') === cursor
+    )
+      return username;
     throw new BadRequestException('Invalid search cursor');
   }
 }

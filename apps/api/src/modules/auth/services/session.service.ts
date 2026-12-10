@@ -91,6 +91,7 @@ export class SessionService {
           select: {
             id: true,
             name: true,
+            username: true,
             email: true,
             avatar: true,
             emailVerifiedAt: true,

@@ -318,11 +318,13 @@ void describe('Registration and local login (e2e)', () => {
     );
   }
 
-  async function register(name = 'Nama Pengguna') {
+  const newUsername = () => 'test_' + randomUUID().replaceAll('-', '');
+
+  async function register(name = 'Nama Pengguna', username = newUsername()) {
     const email = newEmail();
     const response = await request(server)
       .post('/auth/register')
-      .send({ name, email, password })
+      .send({ name, username, email, password })
       .expect(201);
     const { data } = response.body as {
       data: { registrationId: string; requiresVerification: boolean };
@@ -386,6 +388,7 @@ void describe('Registration and local login (e2e)', () => {
       data: {
         email: newEmail(),
         name: 'OAuth only',
+        username: newUsername(),
         emailVerifiedAt: new Date(),
       },
     });
@@ -504,11 +507,21 @@ void describe('Registration and local login (e2e)', () => {
   void it('validates email and name length, queues OTP, then persists a verified user', async () => {
     await request(server)
       .post('/auth/register')
-      .send({ name: 'Valid Name', email: 'invalid-email', password })
+      .send({
+        name: 'Valid Name',
+        username: newUsername(),
+        email: 'invalid-email',
+        password,
+      })
       .expect(400);
     await request(server)
       .post('/auth/register')
-      .send({ name: 'a'.repeat(51), email: newEmail(), password })
+      .send({
+        name: 'a'.repeat(51),
+        username: newUsername(),
+        email: newEmail(),
+        password,
+      })
       .expect(400);
 
     const { id, email } = await register('a'.repeat(50));
@@ -528,7 +541,12 @@ void describe('Registration and local login (e2e)', () => {
     assert.equal(await redis.exists(`auth:register:${id}`), 0);
     const duplicate = await request(server)
       .post('/auth/register')
-      .send({ name: 'Another User', email: email.toUpperCase(), password })
+      .send({
+        name: 'Another User',
+        username: newUsername(),
+        email: email.toUpperCase(),
+        password,
+      })
       .expect(201);
     const { registrationId } = (
       duplicate.body as { data: { registrationId: string } }
@@ -637,7 +655,7 @@ void describe('Registration and local login (e2e)', () => {
     const email = newEmail();
     await request(server)
       .post('/auth/register')
-      .send({ name: 'Valid Name', email, password })
+      .send({ name: 'Valid Name', username: newUsername(), email, password })
       .expect(503);
     assert.ok(failedRegistrationId);
     assert.equal(
@@ -647,7 +665,7 @@ void describe('Registration and local login (e2e)', () => {
     assert.equal(await prisma.user.findUnique({ where: { email } }), null);
     await request(server)
       .post('/auth/register')
-      .send({ name: 'Valid Name', email, password })
+      .send({ name: 'Valid Name', username: newUsername(), email, password })
       .expect(201);
   });
 
@@ -801,16 +819,23 @@ void describe('Registration and local login (e2e)', () => {
       data: [
         {
           name: 'Verified',
+          username: newUsername(),
           email: verifiedEmail,
           password: passwordHash,
           emailVerifiedAt: new Date(),
         },
         {
           name: 'Passwordless',
+          username: newUsername(),
           email: passwordlessEmail,
           emailVerifiedAt: new Date(),
         },
-        { name: 'Unverified', email: unverifiedEmail, password: passwordHash },
+        {
+          name: 'Unverified',
+          username: newUsername(),
+          email: unverifiedEmail,
+          password: passwordHash,
+        },
       ],
     });
     const pending = await register();
@@ -852,6 +877,7 @@ void describe('Registration and local login (e2e)', () => {
       'emailVerifiedAt',
       'id',
       'name',
+      'username',
     ]);
 
     const { sid } = jwt.verify<{ sid: string }>(access, {
@@ -867,7 +893,7 @@ void describe('Registration and local login (e2e)', () => {
   void it('protects user routes and limits profile writes to the authenticated user', async () => {
     const owner = await verifiedAccount();
     const searchTerm = randomUUID().replace(/-/g, '').slice(0, 8);
-    const other = await register(`User${searchTerm}`);
+    const other = await register(`User${searchTerm}`, `${searchTerm}_peer`);
     await verify(other.id, await deliveredOtp(other.id)).expect(200);
     const { access } = await newSession(owner.email);
     const cookie = `accessToken=${access}`;
@@ -885,7 +911,10 @@ void describe('Registration and local login (e2e)', () => {
       .patch('/users/me')
       .set('Cookie', cookie)
       .set('X-CSRF-Protection', '1')
-      .send({ name: `  ${updatedName}  ` })
+      .send({
+        name: `  ${updatedName}  `,
+        username: `${searchTerm.toUpperCase()}_OWNER`,
+      })
       .expect(200)
       .expect('Cache-Control', 'no-store');
     const profile = updated.body as {
@@ -895,9 +924,17 @@ void describe('Registration and local login (e2e)', () => {
       'avatar',
       'id',
       'name',
+      'username',
     ]);
     assert.equal(profile.data.id, owner.id);
     assert.equal(profile.data.name, updatedName);
+    assert.equal(profile.data.username, `${searchTerm}_owner`);
+    await request(server)
+      .patch('/users/me')
+      .set('Cookie', cookie)
+      .set('X-CSRF-Protection', '1')
+      .send({ username: `${searchTerm.toUpperCase()}_PEER` })
+      .expect(409);
 
     await request(server)
       .patch('/users/me')
@@ -908,7 +945,7 @@ void describe('Registration and local login (e2e)', () => {
 
     const search = await request(server)
       .get('/users/search')
-      .query({ q: searchTerm })
+      .query({ q: `@${searchTerm.toUpperCase()}_` })
       .set('Cookie', cookie)
       .expect(200);
     const searchData = search.body as {
@@ -922,6 +959,7 @@ void describe('Registration and local login (e2e)', () => {
       'avatar',
       'id',
       'name',
+      'username',
     ]);
 
     const publicProfile = await request(server)
@@ -933,7 +971,86 @@ void describe('Registration and local login (e2e)', () => {
       'avatar',
       'id',
       'name',
+      'username',
     ]);
+  });
+
+  void it('requires usernames, rejects competing registrations, and pages literal username prefixes', async () => {
+    const stem = 'u' + randomUUID().slice(0, 8);
+    const shared = stem + '_one';
+    await request(server)
+      .post('/auth/register')
+      .send({ name: 'Same name', email: newEmail(), password })
+      .expect(400);
+    const [first, competing] = await Promise.all([
+      register('Same name', shared.toUpperCase()),
+      register('Same name', shared),
+    ]);
+    await verify(first.id, await deliveredOtp(first.id)).expect(200);
+    await verify(competing.id, await deliveredOtp(competing.id)).expect(409);
+    await request(server)
+      .post('/auth/register')
+      .send({
+        name: 'Same name',
+        username: shared,
+        email: newEmail(),
+        password,
+      })
+      .expect(409);
+
+    const handle = stem + '_two';
+    const visible = await prisma.user.create({
+      data: {
+        name: 'Same name',
+        username: handle,
+        email: newEmail(),
+        emailVerifiedAt: new Date(),
+      },
+    });
+    await prisma.user.createMany({
+      data: [
+        {
+          name: stem,
+          username: stem + 'xtwo',
+          email: newEmail(),
+          emailVerifiedAt: new Date(),
+        },
+        {
+          name: 'Same name',
+          username: stem + '_unverified',
+          email: newEmail(),
+        },
+        {
+          name: stem,
+          username: 'other_' + stem,
+          email: newEmail(),
+          emailVerifiedAt: new Date(),
+        },
+      ],
+    });
+    const viewer = await verifiedAccount();
+    const { access } = await newSession(viewer.email);
+    const search = (cursor?: string) =>
+      request(server)
+        .get('/users/search')
+        .set('Cookie', `accessToken=${access}`)
+        .query({
+          q: stem.toUpperCase() + '_',
+          limit: 1,
+          ...(cursor && { cursor }),
+        })
+        .expect(200);
+    type UsernamePage = {
+      data: { items: { username: string }[]; nextCursor: string | null };
+    };
+    const page = ((await search()).body as UsernamePage).data;
+    assert.equal(page.items[0]?.username, shared);
+    assert.ok(page.nextCursor);
+    const next = ((await search(page.nextCursor)).body as UsernamePage).data;
+    assert.deepEqual(next.items, [
+      { id: visible.id, name: 'Same name', username: handle, avatar: null },
+    ]);
+    assert.equal(next.nextCursor, null);
   });
 
   void it('creates one direct pair concurrently and enforces conversation membership', async () => {
@@ -2079,6 +2196,7 @@ void describe('Registration and local login (e2e)', () => {
         prisma.user.create({
           data: {
             name,
+            username: newUsername(),
             email: newEmail(),
             password: passwordHash,
             emailVerifiedAt: new Date(),
@@ -2516,8 +2634,8 @@ void describe('Registration and local login (e2e)', () => {
     assert.ok(paths['/conversations/{conversationId}/messages']?.get);
 
     const searchTerm = randomUUID().slice(0, 8);
-    const alice = await register(`Alice ${searchTerm}`);
-    const bob = await register(`Bob ${searchTerm}`);
+    const alice = await register(`Alice ${searchTerm}`, `${searchTerm}_alice`);
+    const bob = await register(`Bob ${searchTerm}`, `${searchTerm}_bob`);
     for (const account of [alice, bob]) {
       await verify(account.id, await deliveredOtp(account.id)).expect(200);
     }
@@ -3225,6 +3343,7 @@ void describe('Registration and local login (e2e)', () => {
     );
     const user = await prisma.user.findUniqueOrThrow({ where: { email } });
     assert.equal(user.password, null);
+    assert.match(user.username, /^user_[a-f0-9]{32}$/);
     assert.ok(user.emailVerifiedAt);
     assert.equal((signedIn.body as { data: { id: string } }).data.id, user.id);
     await refresh(readCookie(first, 'refreshToken').value).expect(200);
@@ -3241,6 +3360,10 @@ void describe('Registration and local login (e2e)', () => {
       200,
     );
     assert.equal((profile.body as { data: { id: string } }).data.id, user.id);
+    assert.equal(
+      (profile.body as { data: { username: string } }).data.username,
+      user.username,
+    );
   });
 
   void it('checks browser state before exchanging the code and rejects an invalid nonce', async () => {

@@ -19,7 +19,7 @@ import { ChatSocketProvider } from './chat-socket';
 
 const AuthContext = createContext<{
   profile: AuthProfile | null;
-  updateProfile: (update: Pick<AuthProfile, 'id' | 'name' | 'avatar'>) => void;
+  updateProfile: (update: Pick<AuthProfile, 'id' | 'name' | 'username' | 'avatar'>) => void;
 } | null>(null);
 
 export function AuthProvider({
@@ -82,7 +82,7 @@ export function AuthProvider({
     };
   }, [initialProfile, queryClient]);
 
-  function updateProfile(update: Pick<AuthProfile, 'id' | 'name' | 'avatar'>) {
+  function updateProfile(update: Pick<AuthProfile, 'id' | 'name' | 'username' | 'avatar'>) {
     profileRevision.current++;
     setProfile((current) =>
       current?.id === update.id ? { ...current, ...update } : current,

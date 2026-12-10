@@ -2,6 +2,7 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { createHash, randomBytes } from 'node:crypto';
@@ -10,6 +11,7 @@ import { PrismaService } from '../../../infrastructure/prisma/prisma.service';
 import { RedisService } from '../../../infrastructure/redis/redis.service';
 import { GoogleOidcService } from './google-oidc.service';
 import { SessionService } from './session.service';
+import { generatedUsername } from '../../../common/username';
 
 export const GOOGLE_FLOW_TTL = 300;
 const randomToken = () => randomBytes(32).toString('base64url');
@@ -139,31 +141,44 @@ export class GoogleAuthService {
         'Verify this email with a local account before linking Google',
       );
     }
-    try {
-      const user = await this.prisma.user.create({
-        data: {
-          email: identity.email,
-          name: identity.name,
-          avatar: identity.avatar,
-          emailVerifiedAt: new Date(),
-          oauthAccounts: {
-            create: { provider: 'GOOGLE', providerAccountId: identity.sub },
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const user = await this.prisma.user.create({
+          data: {
+            email: identity.email,
+            name: identity.name,
+            username: generatedUsername(),
+            avatar: identity.avatar,
+            emailVerifiedAt: new Date(),
+            oauthAccounts: {
+              create: { provider: 'GOOGLE', providerAccountId: identity.sub },
+            },
           },
-        },
-        select: { id: true },
-      });
-      return user.id;
-    } catch (error) {
-      this.assertUniqueConflict(error);
-      const winner = await this.prisma.oAuthAccounts.findUnique({
-        where: key,
-        select: { userId: true },
-      });
-      if (winner) return winner.userId;
-      throw new ConflictException(
-        'Sign in to the existing account to link Google',
-      );
+          select: { id: true },
+        });
+        return user.id;
+      } catch (error) {
+        this.assertUniqueConflict(error);
+        const winner = await this.prisma.oAuthAccounts.findUnique({
+          where: key,
+          select: { userId: true },
+        });
+        if (winner) return winner.userId;
+        if (
+          await this.prisma.user.findUnique({
+            where: { email: identity.email },
+            select: { id: true },
+          })
+        ) {
+          throw new ConflictException(
+            'Sign in to the existing account to link Google',
+          );
+        }
+      }
     }
+    throw new ServiceUnavailableException(
+      'Unable to create Google account. Try again',
+    );
   }
 
   private async link(

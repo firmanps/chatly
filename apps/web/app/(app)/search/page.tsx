@@ -25,7 +25,7 @@ function SearchContent() {
   const searchInput = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState('');
   const [settledTerm, setSettledTerm] = useState('');
-  const term = query.trim();
+  const term = query.trim().replace(/^@/, '').toLowerCase();
   const ready = term.length >= 2 && term === settledTerm;
 
   useEffect(() => {
@@ -55,9 +55,11 @@ function SearchContent() {
             ref={searchInput}
             autoFocus
             type="text"
-            aria-label="Search by name"
-            placeholder="Search by name"
-            maxLength={50}
+            aria-label="Search by username"
+            placeholder="Search by username"
+            autoCapitalize="none"
+            spellCheck={false}
+            maxLength={41}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
           />
@@ -82,7 +84,7 @@ function SearchContent() {
         {direct.error && <div className="p-4"><ErrorAlert message={direct.error.message} /></div>}
         {term.length < 2 ? (
           <EmptyState icon={<UserRoundSearch size={36} />} title="Find people">
-            Enter at least two characters of a name to start a private conversation.
+            Enter at least two characters of a username to start a private conversation.
           </EmptyState>
         ) : !ready || results.isPending ? (
           <div role="status" className="grid gap-3 p-4">
@@ -114,7 +116,10 @@ function SearchContent() {
                       })}
                     >
                       <Avatar name={person.name} photo={avatarUrl(person.avatar)} />
-                      <strong className="min-w-0 truncate">{person.name}</strong>
+                      <div className="grid min-w-0 gap-0.5">
+                        <strong className="truncate">{person.name}</strong>
+                        <span className="truncate text-sm text-muted-foreground">@{person.username}</span>
+                      </div>
                     </Button>
                   </Item>
                 </li>
@@ -131,7 +136,7 @@ function SearchContent() {
           </>
         ) : (
           <EmptyState icon={<Search size={36} />} title="No results">
-            No one matches “{term}”. Try another name.
+            No username starts with “{term}”.
           </EmptyState>
         )}
       </ScreenScroll>

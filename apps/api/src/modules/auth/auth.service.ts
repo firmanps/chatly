@@ -16,6 +16,7 @@ import { randomBytes } from 'node:crypto';
 
 import { Prisma } from 'src/generated/prisma/client';
 import { PrismaService } from '../../infrastructure/prisma/prisma.service';
+import { generatedUsername } from '../../common/username';
 import { AUTH_JOBS, AUTH_QUEUE } from './auth.constants';
 import { LoginDto } from './dto/login.dto';
 import { RegisterDto } from './dto/register.dto';
@@ -84,7 +85,17 @@ export class AuthService implements OnModuleInit {
 
   async register(dto: RegisterDto) {
     const { name, password } = dto;
+    const username = dto.username.toLowerCase();
     const email = dto.email.trim().toLowerCase();
+
+    if (
+      await this.prisma.user.findUnique({
+        where: { username },
+        select: { id: true },
+      })
+    ) {
+      throw new ConflictException('Username is already taken');
+    }
 
     // 1. Periksa apakah email sudah terdaftar
     const existingUser = await this.prisma.user.findUnique({
@@ -100,6 +111,7 @@ export class AuthService implements OnModuleInit {
     // 3. Simpan registrasi sementara ke Redis
     const registrationId = await this.pendingRegistrationService.create({
       name,
+      username,
       email,
       password: passwordHash,
       existingAccount: existingUser !== null,
@@ -207,17 +219,20 @@ export class AuthService implements OnModuleInit {
     const select = {
       id: true,
       name: true,
+      username: true,
       email: true,
       avatar: true,
       emailVerifiedAt: true,
       createdAt: true,
     } as const;
 
+    const username = registration.username ?? generatedUsername(registrationId);
     const user = await this.prisma.user
       .create({
         data: {
           id: registrationId,
           name: registration.name,
+          username,
           email: registration.email,
           password: registration.password,
           emailVerifiedAt: new Date(),
@@ -241,6 +256,16 @@ export class AuthService implements OnModuleInit {
             return existingUser;
           }
 
+          if (
+            await this.prisma.user.findUnique({
+              where: { username },
+              select: { id: true },
+            })
+          ) {
+            throw new ConflictException(
+              'Username is already taken. Choose another username and register again.',
+            );
+          }
           throw new ConflictException('Email already registered');
         }
 
