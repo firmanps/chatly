@@ -11,9 +11,23 @@ export type ChatMessage = {
   deletedAt: string | null;
   replyToId?: string | null;
   replyTo?: { id: string; senderId: string; deletedAt: string | null } | null;
+  attachment?: {
+    id: string;
+    mimeType: string;
+    sizeBytes: number;
+    width: number;
+    height: number;
+    url: string;
+  } | null;
 };
 
 export type TextPayload = { clientMessageId: string; content: string; replyToId?: string };
+export type ImagePayload = {
+  clientMessageId: string;
+  file: File;
+  previewUrl: string;
+  replyToId?: string;
+};
 export type ReadPointer = { userId: string; sequence: string };
 export type ReadReceipt = ReadPointer & { conversationId: string };
 
@@ -58,4 +72,11 @@ export function asTextPayload(content: string, replyToId?: string): TextPayload 
   const text = content.trim();
   if (!text || Array.from(text).length > 4000) return null;
   return { clientMessageId: crypto.randomUUID(), content: text, ...(replyToId && { replyToId }) };
+}
+
+export function attachmentSource(message: ChatMessage) {
+  const attachment = message.attachment;
+  const expected = `/conversations/${message.conversationId}/attachments/${attachment?.id ?? ''}`;
+  if (!attachment || attachment.url !== expected) return null;
+  return `/api${expected}`;
 }

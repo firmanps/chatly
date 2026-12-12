@@ -165,7 +165,7 @@ export function DirectContactInfo({ accountId, contact, activity }: { accountId:
         <Button type="button" variant="ghost" aria-label={`Contact info: ${contact.name}`} className="h-auto min-w-0 flex-1 justify-start gap-3 text-start">
           <Avatar name={contact.name} photo={avatarUrl(contact.avatar)} size={40} />
           <span className="grid min-w-0">
-            <span className="truncate font-semibold">{contact.name}</span>
+            <span role="heading" aria-level={1} className="truncate font-semibold">{contact.name}</span>
             <span role="status" className="truncate empty:hidden" data-chat-activity>{activity}</span>
           </span>
         </Button>

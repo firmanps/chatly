@@ -133,7 +133,7 @@ export async function readServerProfile(accessToken: string): Promise<AuthProfil
 
 export async function relayProfile(request: NextRequest, avatar = false) {
   if (request.method !== 'PATCH') return failure(405, 'Method not allowed');
-  return relay(request, avatar ? '/users/me/avatar' : '/users/me', [access], undefined, avatar);
+  return relay(request, avatar ? '/users/me/avatar' : '/users/me', [access], undefined, avatar ? 2 * 1024 * 1024 : 0);
 }
 
 const conversationIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -167,7 +167,7 @@ export async function relayConversations(
     if (values.length > 1) return failure(400, 'Invalid query parameters');
     if (values.length === 1) query.set(key, values[0]);
   }
-  return relay(request, paths[resource], [access], undefined, false, query);
+  return relay(request, paths[resource], [access], undefined, 0, query);
 }
 
 export function relayGroup(
@@ -192,7 +192,7 @@ export function relayGroup(
   if (resource === 'member' && (!userId || !conversationIdPattern.test(userId))) {
     return failure(400, 'Invalid member ID');
   }
-  return relay(request, path, [access], undefined, resource === 'avatar');
+  return relay(request, path, [access], undefined, resource === 'avatar' ? 2 * 1024 * 1024 : 0);
 }
 
 export async function relayMessages(request: NextRequest, id: string, search = false) {
@@ -211,7 +211,7 @@ export async function relayMessages(request: NextRequest, id: string, search = f
       return failure(400, 'Choose only one message cursor');
     }
   }
-  return relay(request, `/conversations/${id}/messages${search ? '/search' : ''}`, [access], undefined, false, query);
+  return relay(request, `/conversations/${id}/messages${search ? '/search' : ''}`, [access], undefined, 0, query);
 }
 
 export function relayMessageMutation(request: NextRequest, id: string, messageId: string, scope?: 'me') {
@@ -235,13 +235,19 @@ export function relaySharedContent(request: NextRequest, recipientId: string) {
     if (values.length > 1) return failure(400, 'Invalid query parameters');
     if (values.length) query.set(name, values[0]);
   }
-  return relay(request, `/conversations/direct/${recipientId}/shared`, [access], undefined, false, query);
+  return relay(request, `/conversations/direct/${recipientId}/shared`, [access], undefined, 0, query);
 }
 
 export function relayAttachment(request: NextRequest, id: string, attachmentId: string) {
   if (!conversationIdPattern.test(id) || !conversationIdPattern.test(attachmentId)) return failure(400, 'Invalid attachment path');
   if (request.method !== 'GET') return failure(405, 'Method not allowed');
-  return relay(request, `/conversations/${id}/attachments/${attachmentId}`, [access], undefined, false, undefined, true);
+  return relay(request, `/conversations/${id}/attachments/${attachmentId}`, [access], undefined, 0, undefined, true);
+}
+
+export function relayAttachmentUpload(request: NextRequest, id: string) {
+  if (!conversationIdPattern.test(id)) return failure(400, 'Invalid conversation ID');
+  if (request.method !== 'POST') return failure(405, 'Method not allowed');
+  return relay(request, `/conversations/${id}/attachments`, [access], undefined, 5 * 1024 * 1024);
 }
 
 async function relay(
@@ -249,11 +255,12 @@ async function relay(
   path: string,
   cookieNames: readonly string[],
   action?: string,
-  avatar = false,
+  multipartMaxBytes = 0,
   query?: URLSearchParams,
   image = false,
 ) {
   const isGoogleFlow = action === 'google' || action === 'google/callback';
+  const serviceLabel = path.includes('/attachments') ? 'Image service' : 'Authentication';
   const secure = new URL(request.url).protocol === 'https:';
   function googleFailure(status: number, headers = privateHeaders()) {
     let reason = 'unavailable';
@@ -278,7 +285,7 @@ async function relay(
     return new Response(null, { status: 303, headers });
   }
 
-  const timeout = AbortSignal.timeout(10_000);
+  const timeout = AbortSignal.timeout(multipartMaxBytes ? 30_000 : 10_000);
   try {
     const origin = configuredUrl(process.env.APP_ORIGIN).origin;
     const upstream = configuredUrl(process.env.BACKEND_API_URL);
@@ -302,7 +309,7 @@ async function relay(
       headers.set('Origin', origin);
       headers.set('X-CSRF-Protection', '1');
       // A 4,000-character message may be larger on the JSON wire when escaped.
-      const limit = avatar ? 2 * 1024 * 1024 + maxBody :
+      const limit = multipartMaxBytes ? multipartMaxBytes + maxBody :
         path.includes('/messages') ? 32 * 1024 : maxBody;
       if (Number(request.headers.get('Content-Length')) > limit) {
         return failure(413, 'Request body too large');
@@ -311,7 +318,7 @@ async function relay(
       if (!bytes) return failure(413, 'Request body too large');
       if (bytes.length) {
         const contentType = request.headers.get('Content-Type');
-        const expectedType = avatar ? 'multipart/form-data' : 'application/json';
+        const expectedType = multipartMaxBytes ? 'multipart/form-data' : 'application/json';
         if (!contentType || contentType.split(';')[0].trim().toLowerCase() !== expectedType) {
           return failure(415, `Expected ${expectedType}`);
         }
@@ -345,7 +352,7 @@ async function relay(
     }
     if (response.status >= 500) {
       await response.body?.cancel();
-      return failure(response.status, 'Authentication is temporarily unavailable', outgoing);
+      return failure(response.status, `${serviceLabel} is temporarily unavailable`, outgoing);
     }
 
     for (const cookie of response.headers.getSetCookie()) {
@@ -387,7 +394,7 @@ async function relay(
     }
     if (!response.headers.get('Content-Type')?.includes('application/json')) {
       await response.body?.cancel();
-      return failure(502, 'Unexpected authentication response');
+      return failure(502, `Unexpected ${serviceLabel.toLowerCase()} response`);
     }
     const result = await response.json();
     if (action === 'google/link' && response.ok) {
@@ -403,7 +410,7 @@ async function relay(
   } catch {
     if (isGoogleFlow) return googleFailure(timeout.aborted ? 504 : 502);
     return timeout.aborted
-      ? failure(504, 'Authentication request timed out')
-      : failure(502, 'Authentication is temporarily unavailable');
+      ? failure(504, `${serviceLabel} request timed out`)
+      : failure(502, `${serviceLabel} is temporarily unavailable`);
   }
 }

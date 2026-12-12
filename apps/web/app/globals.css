@@ -190,7 +190,7 @@ svg { display: block; flex-shrink: 0; }
 .search-box:focus-within { outline: 2px solid var(--green); outline-offset: -2px; }
 .conversation-header { padding-inline: 4px; }
 .conversation-header strong { display: block; line-height: 20px; }
-.conversation-header p { font-size: 12px; color: var(--subtle); }
+.conversation-header [data-chat-activity] { font-size: 12px; line-height: 16px; font-weight: 400; color: var(--muted-foreground); }
 .wallpaper { padding: 12px; background-color: var(--wallpaper); background-image: radial-gradient(color-mix(in oklab, var(--text) 7%, transparent) 1px, transparent 1px); background-size: 18px 18px; }
 .conversation-hint, .day-label span { background: #fffffff2; color: var(--subtle); font-size: 12px; text-align: center; }
 .conversation-hint { max-width: 260px; margin: 24px auto 0; padding: 12px 16px; border-radius: 12px; }

@@ -1,4 +1,8 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+} from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { Prisma } from '../../generated/prisma/client';
 import { PrismaService } from '../../infrastructure/prisma/prisma.service';
@@ -21,6 +25,13 @@ type MessageRecord = {
   createdAt: Date;
 };
 
+type EditableMessageRecord = MessageRecord & {
+  editedAt: Date | null;
+  deletedAt: Date | null;
+  attachment: null;
+  originalPayloadHash: string | null;
+};
+
 const userId = '00000000-0000-4000-8000-000000000001';
 const conversationId = '00000000-0000-4000-8000-000000000002';
 const clientMessageId = '00000000-0000-4000-8000-000000000003';
@@ -38,6 +49,20 @@ function message(sequence: bigint): MessageRecord {
     replyToId: null,
     replyTo: null,
     createdAt,
+  };
+}
+
+function editableMessage(
+  createdAt: Date,
+  editedAt: Date | null = null,
+): EditableMessageRecord {
+  return {
+    ...message(1n),
+    createdAt,
+    editedAt,
+    deletedAt: null,
+    attachment: null,
+    originalPayloadHash: null,
   };
 }
 
@@ -66,7 +91,9 @@ describe('MessagesService', () => {
         Promise<MessageRecord | null>,
         [Prisma.MessageFindUniqueArgs]
       >(),
+      findUniqueOrThrow: jest.fn(),
       create: jest.fn<Promise<MessageRecord>, [Prisma.MessageCreateArgs]>(),
+      update: jest.fn(),
       findMany: jest.fn<
         Promise<Array<MessageRecord & { hiddenBy: { userId: string }[] }>>,
         [Prisma.MessageFindManyArgs]
@@ -98,6 +125,10 @@ describe('MessagesService', () => {
       ],
     }).compile();
     messages = module.get(MessagesService);
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
   });
 
   it('creates a message and advances the conversation counter in one transaction', async () => {
@@ -201,6 +232,55 @@ describe('MessagesService', () => {
     ).rejects.toBeInstanceOf(NotFoundException);
     expect(transactionClient.message.findUnique).not.toHaveBeenCalled();
     expect(transactionClient.conversation.update).not.toHaveBeenCalled();
+  });
+
+  it('allows editing through five minutes after the message was sent', async () => {
+    const sentAt = new Date('2026-12-07T08:00:00.000Z');
+    const current = editableMessage(sentAt);
+    const editedAt = new Date(sentAt.getTime() + 5 * 60 * 1000);
+    jest.useFakeTimers().setSystemTime(editedAt);
+    transactionClient.conversationMember.findUnique.mockResolvedValue({
+      id: 'member-id',
+      joinedAfterSequence: 0n,
+    });
+    transactionClient.$queryRaw.mockResolvedValue([{ id: current.id }]);
+    transactionClient.message.findUniqueOrThrow.mockResolvedValue(current);
+    transactionClient.message.update.mockResolvedValue({
+      ...current,
+      content: 'updated',
+      editedAt,
+    });
+
+    await expect(
+      messages.mutateMessage(conversationId, userId, current.id, {
+        content: 'updated',
+      }),
+    ).resolves.toMatchObject({
+      changed: true,
+      message: { content: 'updated' },
+    });
+  });
+
+  it('rejects edits after five minutes, even when the message was edited earlier', async () => {
+    const sentAt = new Date('2026-12-07T08:00:00.000Z');
+    const current = editableMessage(
+      sentAt,
+      new Date(sentAt.getTime() + 4 * 60 * 1000),
+    );
+    jest.useFakeTimers().setSystemTime(sentAt.getTime() + 5 * 60 * 1000 + 1);
+    transactionClient.conversationMember.findUnique.mockResolvedValue({
+      id: 'member-id',
+      joinedAfterSequence: 0n,
+    });
+    transactionClient.$queryRaw.mockResolvedValue([{ id: current.id }]);
+    transactionClient.message.findUniqueOrThrow.mockResolvedValue(current);
+
+    await expect(
+      messages.mutateMessage(conversationId, userId, current.id, {
+        content: 'updated again',
+      }),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(transactionClient.message.update).not.toHaveBeenCalled();
   });
 
   it('pages history by an exclusive descending sequence cursor', async () => {

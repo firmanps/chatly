@@ -1,10 +1,11 @@
 'use client';
 
-import { ArrowDown, Ellipsis, MessageCircle, SendHorizontal, X } from 'lucide-react';
+import { ArrowDown, Ellipsis, ImageIcon, MessageCircle, Paperclip, SendHorizontal, X } from 'lucide-react';
 import { DropdownMenu } from 'radix-ui';
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { toast } from 'sonner';
 import { AuthError } from '@/lib/auth-api';
-import { asTextPayload, compareSequence, type ChatMessage } from '@/lib/chat-messages';
+import { asTextPayload, attachmentSource, compareSequence, type ChatMessage } from '@/lib/chat-messages';
 import { messagePreview } from '@/lib/conversation-api';
 import type { useMessageThread } from '@/lib/use-message-thread';
 import { EmptyState } from './empty-state';
@@ -14,9 +15,60 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { ScrollArea } from './ui/scroll-area';
 import { Skeleton } from './ui/skeleton';
 import { Textarea } from './ui/textarea';
+import { Progress } from './ui/progress';
 
 const formatTime = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
 const actionClass = 'cursor-default rounded-md px-2 py-1.5 outline-none data-highlighted:bg-accent data-highlighted:text-accent-foreground';
+const imageTypes = ['image/jpeg', 'image/png', 'image/webp'];
+const maxImageBytes = 5 * 1024 * 1024;
+const messageEditWindowMs = 5 * 60 * 1000;
+
+function canEditMessage(message: ChatMessage) {
+  return Date.now() - Date.parse(message.createdAt) <= messageEditWindowMs;
+}
+
+function MessageImage({ message, previewUrl, onServerReady }: {
+  message: ChatMessage;
+  previewUrl?: string;
+  onServerReady: () => void;
+}) {
+  const source = attachmentSource(message);
+  const [failed, setFailed] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  if (!source || (failed && !previewUrl)) {
+    return (
+      <div className="grid min-h-32 min-w-48 place-items-center gap-2 rounded-xl bg-muted/70 p-4 text-muted-foreground">
+        <span role="img" aria-label="Image unavailable" className="grid justify-items-center gap-1"><ImageIcon aria-hidden="true" />Image unavailable</span>
+        {source && <Button type="button" size="sm" variant="outline" onClick={() => setFailed(false)}>Retry image</Button>}
+      </div>
+    );
+  }
+  return (
+    <div className="grid max-h-80 max-w-full overflow-hidden rounded-xl bg-muted/40">
+      {previewUrl && !loaded && (
+        // The local preview remains visible until the authorized server image has decoded.
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={previewUrl} alt="Shared image" className="col-start-1 row-start-1 max-h-80 w-auto max-w-full object-contain" />
+      )}
+      {!failed && (
+        // Private media must use the authenticated, no-store BFF instead of the Next image optimizer.
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={source} alt={previewUrl && !loaded ? '' : 'Shared image'}
+          onLoad={() => {
+            setLoaded(true);
+            onServerReady();
+          }}
+          onError={() => setFailed(true)}
+          width={message.attachment?.width} height={message.attachment?.height}
+          className={`col-start-1 row-start-1 max-h-80 w-auto max-w-full object-contain ${previewUrl && !loaded ? 'opacity-0' : 'opacity-100'}`} />
+      )}
+      {failed && previewUrl && (
+        <Button type="button" size="sm" variant="outline" className="col-start-1 row-start-1 m-2 self-end justify-self-center"
+          onClick={() => setFailed(false)}>Retry image</Button>
+      )}
+    </div>
+  );
+}
 
 function ReplyPreview({ message, removed }: { message?: ChatMessage; removed?: boolean }) {
   return (
@@ -52,6 +104,7 @@ export function MessageThread({
   const [actionError, setActionError] = useState('');
   const [saving, setSaving] = useState(false);
   const composer = useRef<HTMLTextAreaElement>(null);
+  const imageInput = useRef<HTMLInputElement>(null);
   const messagesById = new Map(messages.map((message) => [message.id, message]));
   const groupNames = groupMembers && new Map(groupMembers.map(({ id, name }) => [id, name]));
   const reply = replyId ? messagesById.get(replyId) : undefined;
@@ -172,9 +225,35 @@ export function MessageThread({
     void thread.send(payload);
   }
 
+  function selectImage(file?: File) {
+    if (!file) return;
+    if (!imageTypes.includes(file.type)) {
+      toast.error('Choose a JPEG, PNG, or WebP image.');
+      return;
+    }
+    if (file.size > maxImageBytes) {
+      toast.error('Choose an image up to 5 MiB.');
+      return;
+    }
+    jumpToLatest();
+    const payload = {
+      clientMessageId: crypto.randomUUID(),
+      file,
+      previewUrl: URL.createObjectURL(file),
+      ...(reply?.id && { replyToId: reply.id }),
+    };
+    setReplyId(undefined);
+    thread.setTyping(false);
+    void thread.sendImage(payload);
+  }
+
   function openAction(kind: 'edit' | 'delete' | 'hide', message: ChatMessage) {
     thread.setTyping(false);
     setActionError('');
+    if (kind === 'edit' && !canEditMessage(message)) {
+      toast.error('Messages can only be edited within 5 minutes of sending.');
+      return;
+    }
     setEditDraft(kind === 'edit' ? message.content ?? '' : '');
     setAction({ kind, id: message.id });
   }
@@ -184,6 +263,10 @@ export function MessageThread({
     if (!action || !actionTarget || (action.kind !== 'hide' && actionTarget.deletedAt) || saving) return;
     const content = editDraft.trim();
     if (action.kind === 'edit' && (!content || Array.from(content).length > 4000)) return;
+    if (action.kind === 'edit' && !canEditMessage(actionTarget)) {
+      setActionError('Messages can only be edited within 5 minutes of sending.');
+      return;
+    }
     setSaving(true);
     setActionError('');
     try {
@@ -253,7 +336,15 @@ export function MessageThread({
                       {!message.deletedAt && message.replyTo && (
                         <ReplyPreview message={quoted} removed={Boolean(message.replyTo.deletedAt || quoted?.deletedAt)} />
                       )}
-                      <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{messagePreview(message)}</p>
+                      {message.deletedAt ? (
+                        <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{messagePreview(message)}</p>
+                      ) : message.type === 'IMAGE' ? (
+                        <MessageImage message={message}
+                          previewUrl={thread.imagePreviews.get(message.clientMessageId)}
+                          onServerReady={() => thread.releaseImagePreview(message.clientMessageId)} />
+                      ) : (
+                        <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{message.content}</p>
+                      )}
                       <div className="mt-1 flex items-center justify-end gap-2 text-xs text-muted-foreground">
                         <time dateTime={message.createdAt}>{formatTime.format(new Date(message.createdAt))}</time>
                         {!message.deletedAt && message.editedAt && <span>Edited</span>}
@@ -270,7 +361,7 @@ export function MessageThread({
                                 setReplyId(message.id);
                                 requestAnimationFrame(() => composer.current?.focus());
                               }}>Reply</DropdownMenu.Item>}
-                              {!message.deletedAt && own && message.type === 'TEXT' && (
+                              {!message.deletedAt && own && message.type === 'TEXT' && canEditMessage(message) && (
                                 <DropdownMenu.Item className={actionClass} onSelect={() => openAction('edit', message)}>Edit</DropdownMenu.Item>
                               )}
                               <DropdownMenu.Item className={actionClass} onSelect={() => openAction('hide', message)}>Delete for me</DropdownMenu.Item>
@@ -287,14 +378,26 @@ export function MessageThread({
                 <li key={item.clientMessageId} className="flex justify-end">
                   <div className="max-w-[85%] rounded-2xl bg-accent px-3 py-2 text-sm text-accent-foreground">
                     {item.replyToId && <ReplyPreview message={messagesById.get(item.replyToId)} removed={Boolean(messagesById.get(item.replyToId)?.deletedAt)} />}
-                    <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{item.content}</p>
+                    {item.kind === 'IMAGE' ? (
+                      // This object URL only exists in the current tab and is revoked when the pending item leaves state.
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={item.previewUrl} alt="Image being sent" className="max-h-80 w-auto max-w-full rounded-xl object-contain opacity-85" />
+                    ) : <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{item.content}</p>}
                     {item.error ? (
                       <div className="mt-2 grid gap-2">
                         <ErrorAlert message={item.error} />
-                        {item.retryable && <Button variant="outline" size="sm" onClick={() => void thread.send(item)}>Retry message</Button>}
+                        <div className="flex flex-wrap gap-2">
+                          {item.retryable && <Button variant="outline" size="sm" onClick={() => void (item.kind === 'IMAGE' ? thread.sendImage(item) : thread.send(item))}>Retry {item.kind === 'IMAGE' ? 'upload' : 'message'}</Button>}
+                          <Button variant="ghost" size="sm" onClick={() => thread.discardOutgoing(item.clientMessageId)}>Dismiss</Button>
+                        </div>
                       </div>
                     ) : (
-                      <span className="text-xs text-muted-foreground">Sending…</span>
+                      item.kind === 'IMAGE' ? (
+                        <div className="mt-2 grid gap-1">
+                          <Progress value={item.progress} aria-label={`Uploading image ${item.progress}%`} />
+                          <span className="text-xs text-muted-foreground">Uploading… {item.progress}%</span>
+                        </div>
+                      ) : <span className="text-xs text-muted-foreground">Sending…</span>
                     )}
                   </div>
                 </li>
@@ -316,6 +419,16 @@ export function MessageThread({
       )}
       {tooLong && <div className="px-3"><ErrorAlert message="Use 4,000 characters or fewer." /></div>}
       <form className="composer" onSubmit={submit}>
+        <input ref={imageInput} type="file" className="sr-only" tabIndex={-1}
+          accept="image/jpeg,image/png,image/webp" aria-label="Choose an image"
+          onChange={(event) => {
+            selectImage(event.target.files?.[0]);
+            event.currentTarget.value = '';
+          }} />
+        <Button type="button" variant="ghost" size="icon" aria-label="Attach image"
+          onClick={() => imageInput.current?.click()} disabled={thread.denied}>
+          <Paperclip aria-hidden="true" />
+        </Button>
         <Textarea
           ref={composer}
           aria-label="Message"
@@ -334,7 +447,7 @@ export function MessageThread({
             }
           }}
         />
-        <Button className="primary" type="submit" aria-label="Send message" disabled={!draft.trim() || tooLong}>
+        <Button className="primary" type="submit" aria-label="Send message" disabled={thread.denied || !draft.trim() || tooLong}>
           <SendHorizontal aria-hidden="true" />
         </Button>
       </form>
@@ -344,7 +457,7 @@ export function MessageThread({
             <form className="grid gap-4" onSubmit={submitAction}>
               <DialogHeader>
                 <DialogTitle>{action.kind === 'edit' ? 'Edit message' : action.kind === 'hide' ? 'Delete for me?' : 'Delete for everyone?'}</DialogTitle>
-                <DialogDescription>{action.kind === 'edit' ? 'Save the updated text.' : action.kind === 'hide'
+                <DialogDescription>{action.kind === 'edit' ? 'Text messages can be edited within 5 minutes of sending.' : action.kind === 'hide'
                   ? 'This message will be hidden from your account on all devices.'
                   : 'Everyone in this conversation will see that the message was deleted.'}</DialogDescription>
               </DialogHeader>
@@ -355,7 +468,7 @@ export function MessageThread({
                 <Button type="button" variant="outline" disabled={saving} onClick={() => setAction(undefined)}>Cancel</Button>
                 <Button type="submit" variant={action.kind === 'edit' ? 'default' : 'destructive'}
                   disabled={saving || !actionTarget || (action.kind !== 'hide' && Boolean(actionTarget.deletedAt)) ||
-                    (action.kind === 'edit' && (!editDraft.trim() || Array.from(editDraft.trim()).length > 4000))}>
+                    (action.kind === 'edit' && (!canEditMessage(actionTarget) || !editDraft.trim() || Array.from(editDraft.trim()).length > 4000))}>
                   {action.kind === 'edit' ? 'Save changes' : action.kind === 'hide' ? 'Delete for me' : 'Delete for everyone'}
                 </Button>
               </DialogFooter>
