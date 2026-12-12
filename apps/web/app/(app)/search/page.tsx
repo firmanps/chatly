@@ -31,6 +31,7 @@ function SearchContent() {
   return (
     <>
       <header className="search-header">
+        <h1 className="sr-only">Search users</h1>
         <BackLink />
         <div className="search-box">
           <Search size={18} aria-hidden="true" />

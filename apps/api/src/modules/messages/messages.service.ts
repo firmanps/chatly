@@ -88,6 +88,7 @@ export interface ListMessagesResult {
 }
 
 const maxDatabaseBigInt = 9223372036854775807n;
+const messageEditWindowMs = 5 * 60 * 1000;
 
 @Injectable()
 export class MessagesService {
@@ -332,6 +333,14 @@ export class MessagesService {
       }
       if ('content' in mutation && current.type === 'IMAGE') {
         throw new ConflictException('Image messages cannot be edited');
+      }
+      if (
+        'content' in mutation &&
+        Date.now() - current.createdAt.getTime() > messageEditWindowMs
+      ) {
+        throw new ConflictException(
+          'Messages can only be edited within 5 minutes of sending',
+        );
       }
       if (
         current.deletedAt ||

@@ -4,15 +4,18 @@ import { infiniteQueryOptions, isCancelledError, useInfiniteQuery, useQueryClien
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useChatSocket } from '@/components/chat-socket';
 import { AuthError } from './auth-api';
-import { compareSequence, mergeMessages, mergeReadPointer, type ChatMessage, type ReadPointer, type ReadReceipt, type TextPayload } from './chat-messages';
+import { compareSequence, mergeMessages, mergeReadPointer, type ChatMessage, type ImagePayload, type ReadPointer, type ReadReceipt, type TextPayload } from './chat-messages';
 import { conversationApi, conversationHistoryStart, conversationKeys, type HiddenMessageEvent, type Page } from './conversation-api';
 import { useChatActivity } from './use-chat-activity';
 
-type Outgoing = TextPayload & {
+type OutgoingState = {
   createdAt: string;
   error?: string;
   retryable?: boolean;
 };
+type Outgoing =
+  | (TextPayload & OutgoingState & { kind: 'TEXT' })
+  | (ImagePayload & OutgoingState & { kind: 'IMAGE'; progress: number });
 
 export function isConversationUnavailable(error: unknown) {
   return error instanceof AuthError && [403, 404].includes(error.status);
@@ -51,12 +54,14 @@ export function useMessageThread(
   const [live, setLive] = useState<ChatMessage[]>([]);
   const [hiddenIds, setHiddenIds] = useState<ReadonlySet<string>>(() => new Set());
   const [outgoing, setOutgoing] = useState<Outgoing[]>([]);
+  const [imagePreviews, setImagePreviews] = useState<ReadonlyMap<string, string>>(() => new Map());
   const [denied, setDenied] = useState(false);
   const [syncError, setSyncError] = useState('');
   const [syncAttempt, setSyncAttempt] = useState(0);
   const [joinedId, setJoinedId] = useState<string>();
   const [historyWindow, setHistoryWindow] = useState<{ before?: string; page: Page<ChatMessage> }>();
   const [liveReadPointers, setLiveReadPointers] = useState<Record<string, string>>({});
+  const imagePreviewsRef = useRef<ReadonlyMap<string, string>>(new Map());
   const readPointers = serverPointers.reduce(mergeReadPointer, liveReadPointers);
   const readSequence = readPointers[accountId] ?? membershipStart;
   const confirmedSequence = useRef<string | null>(null);
@@ -76,6 +81,38 @@ export function useMessageThread(
   const connectedRoom = !unavailable && connection === 'online' && socket.id === joinedId ? joinedId : undefined;
   const activity = useChatActivity(id, connectedRoom, peerId);
   const historyAccessLost = version !== undefined && isConversationUnavailable(history.error);
+
+  useEffect(() => {
+    imagePreviewsRef.current = imagePreviews;
+  }, [imagePreviews]);
+
+  useEffect(() => () => {
+    for (const previewUrl of imagePreviewsRef.current.values()) URL.revokeObjectURL(previewUrl);
+  }, []);
+
+  const removeOutgoing = useCallback((clientIds: ReadonlySet<string>) => {
+    if (!clientIds.size) return;
+    setOutgoing((previous) => previous.filter((item) => !clientIds.has(item.clientMessageId)));
+  }, []);
+
+  const releaseImagePreview = useCallback((clientMessageId: string) => {
+    setImagePreviews((previous) => {
+      const previewUrl = previous.get(clientMessageId);
+      if (!previewUrl) return previous;
+      URL.revokeObjectURL(previewUrl);
+      const next = new Map(previous);
+      next.delete(clientMessageId);
+      return next;
+    });
+  }, []);
+
+  const clearOutgoing = useCallback(() => {
+    setImagePreviews((previous) => {
+      for (const previewUrl of previous.values()) URL.revokeObjectURL(previewUrl);
+      return new Map();
+    });
+    setOutgoing([]);
+  }, []);
 
   useEffect(() => {
     if (historyAccessLost) revokeGroup(id);
@@ -98,7 +135,7 @@ export function useMessageThread(
       controller.abort();
       setDenied(true);
       setLive([]);
-      setOutgoing([]);
+      clearOutgoing();
     }
     function onRead(event: ReadReceipt) {
       if (event.conversationId !== id || controller.signal.aborted) return;
@@ -118,7 +155,7 @@ export function useMessageThread(
       socket.off('message:read', onRead);
       socket.off('message:hidden', onHidden);
     };
-  }, [accountId, id, rememberHidden, socket]);
+  }, [accountId, clearOutgoing, id, rememberHidden, socket]);
 
   useEffect(() => {
     if (connection !== 'online' || !socket.id || unavailable || !lifetime.current) return;
@@ -135,7 +172,7 @@ export function useMessageThread(
         items.filter((message) => message.senderId === accountId).map((message) => message.clientMessageId),
       );
       if (acknowledged.size) {
-        setOutgoing((previous) => previous.filter(({ clientMessageId }) => !acknowledged.has(clientMessageId)));
+        removeOutgoing(acknowledged);
       }
     }
 
@@ -225,7 +262,7 @@ export function useMessageThread(
         lifetime.current?.abort();
         setDenied(true);
         setLive([]);
-        setOutgoing([]);
+        clearOutgoing();
         if (version !== undefined) revokeGroup(id);
       } else {
         setSyncError(error instanceof Error ? error.message : 'Could not sync messages. Try again.');
@@ -244,7 +281,7 @@ export function useMessageThread(
         }
       });
     };
-  }, [accountId, connection, historyScope, id, joinedAt, membershipStart, queryClient, queueRoom, rememberHidden, revokeGroup, socket, syncAttempt, unavailable, version]);
+  }, [accountId, clearOutgoing, connection, historyScope, id, joinedAt, membershipStart, queryClient, queueRoom, rememberHidden, removeOutgoing, revokeGroup, socket, syncAttempt, unavailable, version]);
 
   async function send(payload: TextPayload) {
     const signal = lifetime.current?.signal;
@@ -252,7 +289,7 @@ export function useMessageThread(
     inFlight.current.add(payload.clientMessageId);
     setOutgoing((previous) => previous.some((item) => item.clientMessageId === payload.clientMessageId)
       ? previous.map((item) => item.clientMessageId === payload.clientMessageId ? { ...item, error: undefined } : item)
-      : [...previous, { ...payload, createdAt: new Date().toISOString() }]);
+      : [...previous, { ...payload, kind: 'TEXT', createdAt: new Date().toISOString() }]);
     const { clientMessageId, content, replyToId } = payload;
     const text: TextPayload = { clientMessageId, content, ...(replyToId && { replyToId }) };
     try {
@@ -274,7 +311,7 @@ export function useMessageThread(
       }
       if (signal.aborted) return;
       setLive((previous) => mergeMessages(previous, [saved]));
-      setOutgoing((previous) => previous.filter((item) => item.clientMessageId !== text.clientMessageId));
+      removeOutgoing(new Set([text.clientMessageId]));
       return true;
     } catch (error) {
       if (signal.aborted) return;
@@ -282,7 +319,7 @@ export function useMessageThread(
         lifetime.current?.abort();
         setDenied(true);
         setLive([]);
-        setOutgoing([]);
+        clearOutgoing();
         if (version !== undefined) revokeGroup(id);
         return;
       }
@@ -295,6 +332,48 @@ export function useMessageThread(
       ));
     } finally {
       inFlight.current.delete(text.clientMessageId);
+    }
+  }
+
+  async function sendImage(payload: ImagePayload) {
+    const signal = lifetime.current?.signal;
+    if (!signal || signal.aborted || denied || inFlight.current.has(payload.clientMessageId)) return;
+    inFlight.current.add(payload.clientMessageId);
+    setImagePreviews((previous) => previous.has(payload.clientMessageId)
+      ? previous : new Map(previous).set(payload.clientMessageId, payload.previewUrl));
+    setOutgoing((previous) => previous.some((item) => item.clientMessageId === payload.clientMessageId)
+      ? previous.map((item) => item.clientMessageId === payload.clientMessageId
+        ? { ...item, error: undefined, retryable: undefined, progress: 0 } : item)
+      : [...previous, { ...payload, kind: 'IMAGE', progress: 0, createdAt: new Date().toISOString() }]);
+    try {
+      const saved = await conversationApi.sendImage(id, payload, signal, (progress) => {
+        setOutgoing((previous) => previous.map((item) => item.clientMessageId === payload.clientMessageId && item.kind === 'IMAGE'
+          ? { ...item, progress } : item));
+      });
+      if (signal.aborted) return;
+      setLive((previous) => mergeMessages(previous, [saved]));
+      removeOutgoing(new Set([payload.clientMessageId]));
+      void queryClient.invalidateQueries({ queryKey: conversationKeys.list(accountId) });
+      return true;
+    } catch (error) {
+      if (signal.aborted) return;
+      if (isConversationUnavailable(error)) {
+        lifetime.current?.abort();
+        setDenied(true);
+        setLive([]);
+        clearOutgoing();
+        if (version !== undefined) revokeGroup(id);
+        return;
+      }
+      const message = error instanceof AuthError && error.status >= 500
+        ? 'Image service is temporarily unavailable. Retry with the same image.'
+        : error instanceof AuthError ? error.message
+          : 'Upload could not be confirmed. Retry with the same image.';
+      const retryable = !(error instanceof AuthError && [400, 409, 413, 415].includes(error.status));
+      setOutgoing((previous) => previous.map((item) => item.clientMessageId === payload.clientMessageId
+        ? { ...item, error: message, retryable } : item));
+    } finally {
+      inFlight.current.delete(payload.clientMessageId);
     }
   }
 
@@ -406,8 +485,15 @@ export function useMessageThread(
     mutateMessage,
     hideMessage,
     hiddenIds,
+    imagePreviews,
+    releaseImagePreview,
     peerReadSequence: peerId ? readPointers[peerId] : undefined,
     ...activity,
     send,
+    sendImage,
+    discardOutgoing: (clientMessageId: string) => {
+      releaseImagePreview(clientMessageId);
+      removeOutgoing(new Set([clientMessageId]));
+    },
   };
 }

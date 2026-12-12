@@ -1,7 +1,7 @@
 import { isAxiosError } from 'axios';
 import { apiClient } from './api-client';
 import { AuthError } from './auth-api';
-import type { ChatMessage, ReadPointer, ReadReceipt, TextPayload } from './chat-messages';
+import type { ChatMessage, ImagePayload, ReadPointer, ReadReceipt, TextPayload } from './chat-messages';
 
 export type PublicUser = { id: string; name: string; avatar: string | null };
 export type SearchUser = PublicUser & { username: string };
@@ -138,6 +138,27 @@ export const conversationApi = {
       `/conversations/${encodeURIComponent(id)}/messages`, payload,
       { headers: { 'X-CSRF-Protection': '1' }, signal },
     )),
+  sendImage: (
+    id: string,
+    payload: ImagePayload,
+    signal: AbortSignal,
+    onProgress: (percent: number) => void,
+  ) => {
+    const body = new FormData();
+    body.append('file', payload.file);
+    body.append('clientMessageId', payload.clientMessageId);
+    if (payload.replyToId) body.append('replyToId', payload.replyToId);
+    return unwrap(apiClient.post<Envelope<ChatMessage>>(
+      `/conversations/${encodeURIComponent(id)}/attachments`, body,
+      {
+        headers: { 'X-CSRF-Protection': '1' },
+        signal,
+        onUploadProgress: ({ progress }) => {
+          if (progress !== undefined) onProgress(Math.round(progress * 100));
+        },
+      },
+    ));
+  },
   markRead: (id: string, sequence: string, signal: AbortSignal) =>
     unwrap(apiClient.post<Envelope<ReadReceipt>>(
       `/conversations/${encodeURIComponent(id)}/read`, { sequence },

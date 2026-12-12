@@ -17,7 +17,11 @@
     "test:phase3:contract": "node --conditions=react-server --test test/phase3.contract.mjs",
     "test:phase3:browser": "node test/phase3.smoke.mjs",
     "test:phase4:browser": "node test/phase4.smoke.mjs",
-    "test:phase5:browser": "node test/phase5.smoke.mjs"
+    "test:phase5:browser": "node test/phase5.smoke.mjs",
+    "test:phase6:contract": "node --conditions=react-server --test test/phase6.contract.mjs",
+    "test:phase6:browser": "node test/phase6.smoke.mjs",
+    "test:phase7:contract": "node --conditions=react-server --test test/phase7.contract.mjs",
+    "test:phase7:browser": "node test/phase7.smoke.mjs"
   },
   "dependencies": {
     "@fontsource-variable/inter": "5.3.1",

@@ -147,7 +147,7 @@ function ActiveConversation({ conversation, accountId, version }: {
         <>
           <Avatar name={name} photo={avatarUrl(photo)} size={40} />
           <div className="min-w-0 flex-1">
-            <h1 className="truncate font-semibold">{name}</h1>
+            <h1 className="truncate">{name}</h1>
             <p role="status" className="truncate empty:hidden" data-chat-activity>{activity}</p>
           </div>
         </>
