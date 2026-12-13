@@ -102,16 +102,19 @@ svg { display: block; flex-shrink: 0; }
 :focus-visible { outline: 2px solid var(--green); outline-offset: 3px; }
 
 .screen {
+  position: relative; display: flex; flex-direction: column; width: 100%; overflow: hidden;
   height: 100dvh; margin: auto; background: var(--surface);
   padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
 }
-.screen:has(.auth) { max-width: 32rem; }
-.screen:has(.profile-content), .screen:has(.bottom-nav):not(:has([data-chat-shell])) { max-width: 54rem; }
+.auth-screen { max-width: 32rem; }
 @media (min-width: 64rem) {
-  .screen:has(.bottom-nav) { padding-inline-start: calc(5rem + env(safe-area-inset-left)); }
+  .workspace-screen { --nav-width: 5rem; padding-inline-start: calc(var(--nav-width) + env(safe-area-inset-left)); }
+  .screen .profile-content, .screen:has(.search-header) main {
+    width: 100%; min-width: 0;
+  }
   .screen .bottom-nav {
     position: absolute; inset: env(safe-area-inset-top) auto 0 env(safe-area-inset-left);
-    width: 5rem; display: flex; flex-direction: column; gap: .5rem;
+    width: var(--nav-width); display: flex; flex-direction: column; gap: .5rem;
     padding-top: 1rem; border-top: 0; border-inline-end: 1px solid var(--border);
     background: var(--surface);
   }
@@ -208,7 +211,12 @@ svg { display: block; flex-shrink: 0; }
 .bottom-nav a { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 0; color: var(--subtle); font-size: 12px; line-height: 16px; font-weight: 500; }
 .bottom-nav a > span { padding: 4px 20px; border-radius: 999px; }
 .bottom-nav a[aria-current] { color: var(--green); }
-.bottom-nav a[aria-current] > span { background: var(--accent); }
+.bottom-nav a[aria-current] > span,
+.bottom-nav a:focus-visible > span { background: var(--accent); }
+@media (hover: hover) {
+  .bottom-nav a:hover > span { background: var(--accent); }
+  .bottom-nav a:hover { color: var(--green); }
+}
 .chat-list-header, .header-actions, .chat-list-header h1 { display: flex; align-items: center; }
 .chat-list-header { justify-content: space-between; padding: 16px 16px 12px; }
 .chat-list-header h1 { gap: 8px; font: 700 22px/1.5 var(--display); letter-spacing: -.025em; }

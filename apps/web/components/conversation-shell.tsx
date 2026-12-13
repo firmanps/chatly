@@ -1,6 +1,7 @@
 'use client';
 
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
+import { historyOptions } from '@/lib/use-message-thread';
 import { Archive, ArrowLeft, MessageSquarePlus, Search, X } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
@@ -9,6 +10,7 @@ import { avatarUrl } from '@/lib/avatar-url';
 import {
   conversationApi,
   conversationKeys,
+  conversationHistoryStart,
   conversationTitle,
   messagePreview,
 } from '@/lib/conversation-api';
@@ -31,7 +33,8 @@ const formatTime = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute:
 
 function ConversationList({ selectedId, hideSelected }: { selectedId?: string; hideSelected?: boolean }) {
   const { profile } = useActiveProfile();
-  const { typingByConversation, connection } = useChatSocket();
+  const { typingByConversation, connection, membershipVersions } = useChatSocket();
+  const client = useQueryClient();
   const listFreshnessMs = connection === 'online' ? 15_000 : 0;
   const [query, setQuery] = useState('');
   const [settled, setSettled] = useState('');
@@ -152,6 +155,18 @@ function ConversationList({ selectedId, hideSelected }: { selectedId?: string; h
                     <Item asChild className="person-row flex-nowrap pe-14! aria-[current=page]:bg-accent">
                       <Link
                         href={`/chat/${encodeURIComponent(thread.id)}`}
+                        onNavigate={() => {
+                          if (selectedId === thread.id) return;
+                          const version = membershipVersions.get(thread.id) ?? 0;
+                          const start = conversationHistoryStart(thread);
+                          const scope = thread.type === 'GROUP' ? `${start}:${thread.membershipJoinedAt ?? ''}:${version}` : start;
+                          void client.prefetchQuery({
+                            queryKey: conversationKeys.detail(profile.id, thread.id, version),
+                            queryFn: ({ signal }) => conversationApi.detail(thread.id, signal),
+                            gcTime: 5_000,
+                          });
+                          void client.prefetchInfiniteQuery(historyOptions(profile.id, thread.id, scope));
+                        }}
                         aria-current={selected ? 'page' : undefined}
                       >
                         <Avatar name={name} photo={avatarUrl(photo)} size={48} />

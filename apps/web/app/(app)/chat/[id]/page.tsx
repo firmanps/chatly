@@ -38,7 +38,7 @@ function Conversation({ id }: { id: string }) {
   const detail = useQuery({
     queryKey: conversationKeys.detail(profile.id, id, version),
     queryFn: ({ signal }) => conversationApi.detail(id, signal),
-    refetchOnMount: 'always',
+    staleTime: 3_000,
     gcTime: 0,
   });
 
@@ -67,7 +67,7 @@ function Conversation({ id }: { id: string }) {
     );
   }
 
-  if (!detail.isSuccess || !detail.isFetchedAfterMount) {
+  if (!detail.isSuccess) {
     return (
       <AppPageSkeleton screen="conversation" />
     );

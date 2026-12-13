@@ -25,14 +25,15 @@ function historyKey(accountId: string, id: string, historyScope: string) {
   return [...conversationKeys.messages(accountId, id), historyScope] as const;
 }
 
-function historyOptions(accountId: string, id: string, historyScope: string, before?: string) {
+export function historyOptions(accountId: string, id: string, historyScope: string, before?: string) {
   const key = historyKey(accountId, id, historyScope);
   return infiniteQueryOptions({
     queryKey: before ? [...key, 'before', before] as const : key,
     initialPageParam: before,
     queryFn: ({ pageParam, signal }) => conversationApi.history(id, pageParam, signal),
     getNextPageParam: ({ nextCursor }) => nextCursor ?? undefined,
-    gcTime: 0,
+    gcTime: 5_000,
+    staleTime: 3_000,
     refetchOnReconnect: false,
     refetchOnWindowFocus: false,
   });

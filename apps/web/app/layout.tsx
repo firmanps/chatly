@@ -24,9 +24,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
     <html lang="en" className={fredoka.variable}>
       <body className={themeClassName}>
         <QueryProvider>
-          <div className="screen relative flex w-full flex-col overflow-hidden">
-            {children}
-          </div>
+          {children}
         </QueryProvider>
         <Toaster />
       </body>
