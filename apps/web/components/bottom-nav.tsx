@@ -1,6 +1,5 @@
 'use client';
 
-import { Button } from '@/components/ui/button';
 import { MessageCircle, Search, UserRound } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
@@ -16,8 +15,7 @@ export function BottomNav() {
   return (
     <nav className="bottom-nav" aria-label="Main navigation">
       {tabs.map(({ href, label, icon: Icon }) => (
-        <Button key={href} asChild variant="ghost" size={null}>
-          <Link
+          <Link key={href}
             href={href}
             aria-current={path === href ? 'page' : href === '/chats' && path.startsWith('/chat/') ? 'location' : undefined}
           >
@@ -26,7 +24,6 @@ export function BottomNav() {
             </span>
             {label}
           </Link>
-        </Button>
       ))}
     </nav>
   );
