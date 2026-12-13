@@ -1,13 +1,14 @@
 ﻿'use client';
 
-import { AppPageSkeleton } from '@/components/page-skeleton';
-import { ProtectedPage } from '@/components/auth-gate';
-import { ConversationShell } from '@/components/conversation-shell';
+import { MessageSquarePlus } from 'lucide-react';
+import { EmptyState } from '@/components/empty-state';
 
 export default function ChatsPage() {
   return (
-    <ProtectedPage fallback={<AppPageSkeleton screen="chats" />}>
-      <ConversationShell />
-    </ProtectedPage>
+    <div className="hidden min-w-0 flex-1 bg-muted/30 md:flex">
+      <EmptyState icon={<MessageSquarePlus size={36} />} title="Select a conversation">
+        Choose a chat from the list to open it.
+      </EmptyState>
+    </div>
   );
 }

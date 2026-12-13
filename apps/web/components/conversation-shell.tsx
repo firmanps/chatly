@@ -3,7 +3,8 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { Archive, ArrowLeft, MessageSquarePlus, Search, X } from 'lucide-react';
 import Link from 'next/link';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { usePathname } from 'next/navigation';
+import { createContext, useContext, useLayoutEffect, useEffect, useRef, useState, type ReactNode } from 'react';
 import { avatarUrl } from '@/lib/avatar-url';
 import {
   conversationApi,
@@ -11,7 +12,8 @@ import {
   conversationTitle,
   messagePreview,
 } from '@/lib/conversation-api';
-import { useActiveProfile } from './auth-gate';
+import { ProtectedPage, useActiveProfile } from './auth-gate';
+import { AppPageSkeleton } from './page-skeleton';
 import { Avatar } from './avatar';
 import { useChatSocket } from './chat-socket';
 import { ConversationActions } from './conversation-actions';
@@ -29,7 +31,8 @@ const formatTime = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute:
 
 function ConversationList({ selectedId, hideSelected }: { selectedId?: string; hideSelected?: boolean }) {
   const { profile } = useActiveProfile();
-  const { typingByConversation } = useChatSocket();
+  const { typingByConversation, connection } = useChatSocket();
+  const listFreshnessMs = connection === 'online' ? 15_000 : 0;
   const [query, setQuery] = useState('');
   const [settled, setSettled] = useState('');
   const [archived, setArchived] = useState(false);
@@ -52,10 +55,12 @@ function ConversationList({ selectedId, hideSelected }: { selectedId?: string; h
   const baseKey = conversationKeys.list(profile.id);
   const listKey = archived ? [...baseKey, 'archived'] : baseKey;
   const archivedUnread = useQuery({
+    staleTime: listFreshnessMs,
     queryKey: conversationKeys.archivedUnread(profile.id),
     queryFn: ({ signal }) => conversationApi.archivedUnread(signal),
   }).data?.count ?? 0;
   const list = useInfiniteQuery({
+    staleTime: listFreshnessMs,
     queryKey: term ? [...listKey, 'search', term] : listKey,
     enabled: !term || searchReady,
     initialPageParam: undefined as string | undefined,
@@ -73,7 +78,7 @@ function ConversationList({ selectedId, hideSelected }: { selectedId?: string; h
     }, { root, rootMargin: '160px' });
     observer.observe(sentinel);
     return () => observer.disconnect();
-  }, [fetchNextPage, hasNextPage, isFetchNextPageError, isFetchingNextPage]);
+  }, [fetchNextPage, hasNextPage, isFetchNextPageError, isFetchingNextPage, hideSelected, selectedId, list.data]);
   const threads = [...new Map(
     list.data?.pages.flatMap(({ items }) => items.map((item) => [item.id, item] as const)),
   ).values()].filter((thread) => !hideSelected || thread.id !== selectedId);
@@ -213,7 +218,31 @@ function ConversationList({ selectedId, hideSelected }: { selectedId?: string; h
   );
 }
 
-export function ConversationShell({
+const VerifiedThreadContext = createContext<(id?: string) => void>(() => {});
+
+export function useVerifiedThread(id?: string) {
+  const setVerified = useContext(VerifiedThreadContext);
+  useLayoutEffect(() => {
+    setVerified(id);
+    return () => setVerified(undefined);
+  }, [id, setVerified]);
+}
+
+export function ChatLayout({ children }: { children: ReactNode }) {
+  const path = usePathname();
+  const selectedId = path.match(/^\/chat\/([^/]+)\/?$/)?.[1]?.toLowerCase();
+  const [verifiedId, setVerifiedId] = useState<string>();
+  if (!selectedId && path !== '/chats') return children;
+  return (
+    <VerifiedThreadContext.Provider value={setVerifiedId}>
+      <ConversationShell selectedId={selectedId} hideSelected={verifiedId !== selectedId}>
+        {children}
+      </ConversationShell>
+    </VerifiedThreadContext.Provider>
+  );
+}
+
+function ConversationShell({
   selectedId,
   hideSelected,
   children,
@@ -224,19 +253,17 @@ export function ConversationShell({
 }) {
   return (
     <div data-chat-shell className="flex min-h-0 flex-1">
-      <div className={`${selectedId ? 'hidden lg:flex' : 'flex'} min-h-0 w-full flex-col lg:w-88 lg:shrink-0 lg:border-r`}>
-        <ConversationList selectedId={selectedId} hideSelected={hideSelected} />
+      <div className={`${selectedId ? 'hidden md:flex' : 'flex'} min-h-0 min-w-0 w-full flex-col md:w-[clamp(16rem,30vw,25rem)] md:shrink-0 md:border-r`}>
+        <ProtectedPage fallback={<AppPageSkeleton screen="chats" />}>
+          <ConversationList selectedId={selectedId} hideSelected={hideSelected} />
+        </ProtectedPage>
       </div>
-      {children ? (
+      {selectedId ? (
         <section className="flex min-w-0 flex-1 flex-col" aria-label="Conversation details">
           {children}
         </section>
       ) : (
-        <div className="hidden min-w-0 flex-1 bg-muted/30 lg:flex">
-          <EmptyState icon={<MessageSquarePlus size={36} />} title="Select a conversation">
-            Choose a chat from the list to open it.
-          </EmptyState>
-        </div>
+        children
       )}
     </div>
   );

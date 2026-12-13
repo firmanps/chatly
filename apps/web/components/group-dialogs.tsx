@@ -178,7 +178,7 @@ type Confirmation =
 const imageTypes = ['image/jpeg', 'image/png', 'image/webp'];
 const maxAvatarBytes = 2 * 1024 * 1024;
 const avatarRequirements = 'Choose a JPEG, PNG, or WebP image up to 2 MiB.';
-const groupPanelClass = 'fixed inset-x-0 bottom-0 left-0 top-auto z-50 flex h-[min(90dvh,48rem)] w-full max-w-none translate-x-0 translate-y-0 flex-col overflow-hidden rounded-t-2xl bg-popover p-0 text-sm text-popover-foreground ring-1 ring-foreground/10 outline-none sm:max-w-none lg:inset-y-0 lg:right-0 lg:left-auto lg:top-0 lg:h-dvh lg:max-h-dvh lg:w-[min(100vw,30rem)] lg:rounded-none';
+const groupPanelClass = 'flex flex-col bg-popover p-0 text-sm text-popover-foreground overflow-hidden';
 
 export function GroupInfo({ conversation }: { conversation: Conversation }) {
   const [open, setOpen] = useState(false);
@@ -308,7 +308,7 @@ function GroupInfoContent({ conversation, close }: { conversation: Conversation;
 
   return (
     <>
-    <DialogContent className={groupPanelClass} showCloseButton={false}
+    <DialogContent data-info-panel className={groupPanelClass} showCloseButton={false}
       onEscapeKeyDown={(event) => { if (busy) event.preventDefault(); }}
       onInteractOutside={(event) => { if (busy) event.preventDefault(); }}>
       <header className="flex items-center gap-3 border-b px-4 py-3">

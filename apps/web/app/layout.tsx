@@ -17,14 +17,14 @@ export const metadata: Metadata = {
   description: "Chat one-to-one with the people who matter on Chatly.",
 };
 
-export const viewport: Viewport = { themeColor: "#25D366", viewportFit: "cover" };
+export const viewport: Viewport = { themeColor: "#25D366", viewportFit: "cover", interactiveWidget: "resizes-content" };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en" className={fredoka.variable}>
       <body className={themeClassName}>
         <QueryProvider>
-          <div className="screen relative flex w-full flex-col overflow-hidden lg:has-[[data-chat-shell]]:max-w-6xl!">
+          <div className="screen relative flex w-full flex-col overflow-hidden">
             {children}
           </div>
         </QueryProvider>

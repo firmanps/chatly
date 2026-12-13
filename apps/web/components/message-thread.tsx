@@ -2,6 +2,7 @@
 
 import { ArrowDown, Ellipsis, ImageIcon, MessageCircle, Paperclip, SendHorizontal, X } from 'lucide-react';
 import { DropdownMenu } from 'radix-ui';
+import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { toast } from 'sonner';
 import { AuthError } from '@/lib/auth-api';
@@ -53,7 +54,7 @@ function MessageImage({ message, previewUrl, onServerReady }: {
       {!failed && (
         // Private media must use the authenticated, no-store BFF instead of the Next image optimizer.
         // eslint-disable-next-line @next/next/no-img-element
-        <img src={source} alt={previewUrl && !loaded ? '' : 'Shared image'}
+        <img src={source} loading={previewUrl ? 'eager' : 'lazy'} decoding="async" alt={previewUrl && !loaded ? '' : 'Shared image'}
           onLoad={() => {
             setLoaded(true);
             onServerReady();
@@ -78,6 +79,68 @@ function ReplyPreview({ message, removed }: { message?: ChatMessage; removed?: b
   );
 }
 
+function MessageComposer({ composer, draftKey, denied, setTyping, selectImage, sendText }: {
+  draftKey: readonly string[];
+  composer: React.RefObject<HTMLTextAreaElement | null>;
+  denied: boolean;
+  setTyping: (typing: boolean) => void;
+  selectImage: (file?: File) => void;
+  sendText: (draft: string) => boolean;
+}) {
+  const client = useQueryClient();
+  const [draft, setDraft] = useState(() => client.getQueryData<string>(draftKey) ?? '');
+  function updateDraft(value: string) {
+    setDraft(value);
+    client.setQueryData(draftKey, value);
+  }
+  const imageInput = useRef<HTMLInputElement>(null);
+  const tooLong = Array.from(draft.trim()).length > 4000;
+
+  function submit(event?: FormEvent<HTMLFormElement>) {
+    event?.preventDefault();
+    if (!denied && sendText(draft)) updateDraft('');
+  }
+
+  return (
+    <>
+      {tooLong && <div className="px-3"><ErrorAlert message="Use 4,000 characters or fewer." /></div>}
+      <form className="composer" onSubmit={submit}>
+        <input ref={imageInput} type="file" className="sr-only" tabIndex={-1}
+          accept="image/jpeg,image/png,image/webp" aria-label="Choose an image"
+          onChange={(event) => {
+            selectImage(event.target.files?.[0]);
+            event.currentTarget.value = '';
+          }} />
+        <Button type="button" variant="ghost" size="icon" aria-label="Attach image"
+          onClick={() => imageInput.current?.click()} disabled={denied}>
+          <Paperclip aria-hidden="true" />
+        </Button>
+        <Textarea
+          ref={composer}
+          aria-label="Message"
+          placeholder="Message"
+          rows={1}
+          value={draft}
+          onChange={(event) => {
+            const value = event.target.value;
+            updateDraft(value);
+            setTyping(Boolean(value.trim()));
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              submit();
+            }
+          }}
+        />
+        <Button className="primary" type="submit" aria-label="Send message" disabled={denied || !draft.trim() || tooLong}>
+          <SendHorizontal aria-hidden="true" />
+        </Button>
+      </form>
+    </>
+  );
+}
+
 export function MessageThread({
   thread,
   accountId,
@@ -97,22 +160,18 @@ export function MessageThread({
   const lastJump = useRef<typeof jump>(undefined);
   const anchor = useRef<{ element: HTMLElement; top: number; pageCount: number } | null>(null);
   const [showJump, setShowJump] = useState(false);
-  const [draft, setDraft] = useState('');
   const [replyId, setReplyId] = useState<string>();
   const [action, setAction] = useState<{ kind: 'edit' | 'delete' | 'hide'; id: string }>();
   const [editDraft, setEditDraft] = useState('');
   const [actionError, setActionError] = useState('');
   const [saving, setSaving] = useState(false);
   const composer = useRef<HTMLTextAreaElement>(null);
-  const imageInput = useRef<HTMLInputElement>(null);
   const messagesById = new Map(messages.map((message) => [message.id, message]));
   const groupNames = groupMembers && new Map(groupMembers.map(({ id, name }) => [id, name]));
   const reply = replyId ? messagesById.get(replyId) : undefined;
   const actionTarget = action ? messagesById.get(action.id) : undefined;
   const latest = outgoing.at(-1)?.clientMessageId ?? messages.at(-1)?.id;
   const pageCount = history.data?.pages.length ?? 0;
-  const tooLong = Array.from(draft.trim()).length > 4000;
-
   function viewport() {
     return area.current?.querySelector<HTMLElement>('[data-slot=scroll-area-viewport]');
   }
@@ -214,15 +273,14 @@ export function MessageThread({
     if (result.isFetchNextPageError) anchor.current = null;
   }
 
-  function submit(event?: FormEvent<HTMLFormElement>) {
-    event?.preventDefault();
+  function sendText(draft: string) {
     const payload = asTextPayload(draft, reply?.id);
-    if (!payload) return;
+    if (!payload) return false;
     jumpToLatest();
-    setDraft('');
     setReplyId(undefined);
     thread.setTyping(false);
     void thread.send(payload);
+    return true;
   }
 
   function selectImage(file?: File) {
@@ -417,40 +475,8 @@ export function MessageThread({
           <Button aria-label="Cancel reply" variant="ghost" size="icon-sm" onClick={() => setReplyId(undefined)}><X aria-hidden="true" /></Button>
         </div>
       )}
-      {tooLong && <div className="px-3"><ErrorAlert message="Use 4,000 characters or fewer." /></div>}
-      <form className="composer" onSubmit={submit}>
-        <input ref={imageInput} type="file" className="sr-only" tabIndex={-1}
-          accept="image/jpeg,image/png,image/webp" aria-label="Choose an image"
-          onChange={(event) => {
-            selectImage(event.target.files?.[0]);
-            event.currentTarget.value = '';
-          }} />
-        <Button type="button" variant="ghost" size="icon" aria-label="Attach image"
-          onClick={() => imageInput.current?.click()} disabled={thread.denied}>
-          <Paperclip aria-hidden="true" />
-        </Button>
-        <Textarea
-          ref={composer}
-          aria-label="Message"
-          placeholder="Message"
-          rows={1}
-          value={draft}
-          onChange={(event) => {
-            const value = event.target.value;
-            setDraft(value);
-            thread.setTyping(Boolean(value.trim()));
-          }}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-              event.preventDefault();
-              submit();
-            }
-          }}
-        />
-        <Button className="primary" type="submit" aria-label="Send message" disabled={thread.denied || !draft.trim() || tooLong}>
-          <SendHorizontal aria-hidden="true" />
-        </Button>
-      </form>
+      <MessageComposer composer={composer} draftKey={thread.draftKey} denied={thread.denied} setTyping={thread.setTyping}
+        selectImage={selectImage} sendText={sendText} />
       {action && (
         <Dialog open onOpenChange={(open) => { if (!open && !saving) setAction(undefined); }}>
           <DialogContent onCloseAutoFocus={(event) => { event.preventDefault(); composer.current?.focus(); }}>

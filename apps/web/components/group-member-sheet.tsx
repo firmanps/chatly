@@ -50,6 +50,7 @@ export function GroupMemberSheet({ accountId, member, canManage, onClose, onRest
     <Dialog open onOpenChange={(open) => { if (!open && !direct.isPending) onClose(); }}>
       <DialogContent
         data-member-sheet=""
+        data-info-panel
         className={`${contactInfoPanelClass} duration-200 data-open:slide-in-from-bottom-full data-open:zoom-in-100 motion-reduce:data-open:animate-none motion-reduce:data-closed:animate-none lg:data-open:slide-in-from-right`}
         showCloseButton={!direct.isPending}
         onEscapeKeyDown={(event) => { if (direct.isPending) event.preventDefault(); }}

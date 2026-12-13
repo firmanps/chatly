@@ -12,7 +12,7 @@ import { Button } from './ui/button';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from './ui/dialog';
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
-export const contactInfoPanelClass = 'fixed inset-x-0 bottom-0 top-auto z-50 mx-auto flex h-[min(90dvh,48rem)] max-h-[90dvh] w-full max-w-none translate-x-0 translate-y-0 flex-col overflow-y-auto overscroll-contain rounded-t-2xl bg-popover p-0 pb-[env(safe-area-inset-bottom)] text-sm text-popover-foreground ring-1 ring-foreground/10 outline-none sm:max-w-md lg:inset-y-0 lg:right-0 lg:left-auto lg:top-0 lg:mx-0 lg:h-dvh lg:max-h-dvh lg:w-[min(100vw,30rem)] lg:max-w-none lg:rounded-none';
+export const contactInfoPanelClass = 'flex flex-col bg-popover p-0 text-sm text-popover-foreground overflow-y-auto';
 
 export function ContactProfile({ accountId, contact, children }: {
   accountId: string;
@@ -170,7 +170,7 @@ export function DirectContactInfo({ accountId, contact, activity }: { accountId:
           </span>
         </Button>
       </DialogTrigger>
-      {open && <DialogContent className={contactInfoPanelClass} showCloseButton={false}>
+      {open && <DialogContent data-info-panel className={contactInfoPanelClass} showCloseButton={false}>
         <header className="sticky top-0 z-10 flex items-center justify-between border-b bg-popover px-4 py-3">
           <DialogTitle>Contact Info</DialogTitle>
           <DialogClose asChild>
