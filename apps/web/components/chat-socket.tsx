@@ -104,6 +104,20 @@ export function ChatSocketProvider({ accountId, children }: { accountId: string;
     let lastAuthRecovery = 0;
     let recoveryDelay = 1000;
     let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
+    let activityTimer: ReturnType<typeof setTimeout> | undefined;
+    const changedRooms = new Set<string>();
+    function queueActivityRefresh(roomId?: string) {
+      if (roomId) changedRooms.add(roomId);
+      if (activityTimer) return;
+      activityTimer = setTimeout(() => {
+        activityTimer = undefined;
+        void queryClient.invalidateQueries({ queryKey: conversationKeys.list(accountId) });
+        for (const id of changedRooms) {
+          void queryClient.invalidateQueries({ queryKey: conversationKeys.detail(accountId, id) });
+        }
+        changedRooms.clear();
+      }, 120);
+    }
     const typingTimers = new Map<string, Map<string, ReturnType<typeof setTimeout>>>();
 
     function clearTypingTimers(conversationId?: string) {
@@ -212,7 +226,7 @@ export function ChatSocketProvider({ accountId, children }: { accountId: string;
       revokeGroup(event.conversationId);
     }
     function onMessageChanged(event?: Room) {
-      void queryClient.invalidateQueries({ queryKey: conversationKeys.list(accountId) });
+      queueActivityRefresh();
       if (event) void queryClient.invalidateQueries({ queryKey: conversationKeys.messageSearch(accountId, event.conversationId) });
     }
     function onNewMessage(event: Room) {
@@ -228,10 +242,14 @@ export function ChatSocketProvider({ accountId, children }: { accountId: string;
       if (event.userId === accountId) onConversationUpdated(event);
     }
 
+    function onActivity(event: Room) {
+      queueActivityRefresh(event.conversationId);
+    }
+
     socket.on('connect', onConnect);
     socket.on('disconnect', onDisconnect);
     socket.on('connect_error', onConnectError);
-    socket.on('conversation:updated', onConversationUpdated);
+    socket.on('conversation:updated', onActivity);
     socket.on('group:updated', onGroupUpdated);
     socket.on('conversation:state', onState);
     socket.on('message:new', onNewMessage);
@@ -247,7 +265,8 @@ export function ChatSocketProvider({ accountId, children }: { accountId: string;
       socket.off('connect', onConnect);
       socket.off('disconnect', onDisconnect);
       socket.off('connect_error', onConnectError);
-      socket.off('conversation:updated', onConversationUpdated);
+      socket.off('conversation:updated', onActivity);
+      clearTimeout(activityTimer);
       socket.off('group:updated', onGroupUpdated);
       socket.off('conversation:state', onState);
       socket.off('message:new', onNewMessage);

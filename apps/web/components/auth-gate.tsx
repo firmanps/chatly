@@ -31,6 +31,7 @@ export function AuthProvider({
 }) {
   const queryClient = useQueryClient();
   const [profile, setProfile] = useState(initialProfile);
+  const accountId = useRef(initialProfile?.id);
   const profileRevision = useRef(0);
 
   useEffect(() => {
@@ -52,7 +53,11 @@ export function AuthProvider({
         (result) => {
           if (!active) return;
           if (result) {
-            if (profileRevision.current === revision) setProfile(result);
+            if (profileRevision.current === revision) {
+              if (accountId.current && accountId.current !== result.id) queryClient.clear();
+              accountId.current = result.id;
+              setProfile(result);
+            }
           } else {
             endSession();
           }

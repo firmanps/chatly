@@ -1,7 +1,7 @@
 'use client';
 
 import { infiniteQueryOptions, isCancelledError, useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useChatSocket } from '@/components/chat-socket';
 import { AuthError } from './auth-api';
 import { compareSequence, mergeMessages, mergeReadPointer, type ChatMessage, type ImagePayload, type ReadPointer, type ReadReceipt, type TextPayload } from './chat-messages';
@@ -443,16 +443,16 @@ export function useMessageThread(
     }
   }, [accountId, id, queryClient, readSequence, unavailable]);
 
-  const loadedPages = history.data?.pages ?? [];
-  const oldestLoaded = history.hasNextPage ? loadedPages.at(-1)?.items.at(-1)?.sequence : undefined;
-  const merged = mergeMessages(...loadedPages.map(({ items }) => items), live);
-  const messages = merged.filter(({ id, sequence }) => !hiddenIds.has(id) &&
+  const pages = history.data?.pages;
+  const oldestLoaded = history.hasNextPage ? pages?.at(-1)?.items.at(-1)?.sequence : undefined;
+  const merged = useMemo(() => mergeMessages(...(pages ?? []).map(({ items }) => items), live), [pages, live]);
+  const messages = useMemo(() => merged.filter(({ id, sequence }) => !hiddenIds.has(id) &&
     (version === undefined || compareSequence(sequence, membershipStart) > 0) &&
     (!oldestLoaded || compareSequence(sequence, oldestLoaded) >= 0) &&
-    (!before || compareSequence(sequence, before) < 0));
-  const ownIds = new Set(
+    (!before || compareSequence(sequence, before) < 0)), [merged, hiddenIds, version, membershipStart, oldestLoaded, before]);
+  const ownIds = useMemo(() => new Set(
     merged.filter(({ senderId }) => senderId === accountId).map(({ clientMessageId }) => clientMessageId),
-  );
+  ), [merged, accountId]);
 
   async function openSearchResult(target: ChatMessage, signal: AbortSignal) {
     const session = lifetime.current?.signal;
@@ -472,6 +472,7 @@ export function useMessageThread(
 
   return {
     history,
+    draftKey: [...conversationKeys.messages(accountId, id), 'draft', historyScope] as const,
     messages,
     outgoing: before ? [] : outgoing.filter(({ clientMessageId }) => !ownIds.has(clientMessageId)),
     isHistorical: Boolean(before),

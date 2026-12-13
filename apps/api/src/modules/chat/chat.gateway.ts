@@ -645,15 +645,19 @@ export class ChatGateway
               select: { userId: true },
             })
           : [];
+      const hiddenUsers = new Set(hiddenFor.map(({ userId }) => userId));
+      const hiddenReplies = new Set(
+        reply?.hiddenBy.map(({ userId }) => userId),
+      );
       for (const member of members) {
-        if (hiddenFor.some(({ userId }) => userId === member.userId)) continue;
+        if (hiddenUsers.has(member.userId)) continue;
         const target = this.namespace.local.to(userRoom(member.userId));
         const payload =
           reply && 'replyTo' in data && data.replyTo
             ? reply.sequence <= member.joinedAfterSequence ||
               (member.clearedThroughSequence != null &&
                 reply.sequence <= member.clearedThroughSequence) ||
-              reply.hiddenBy.some(({ userId }) => userId === member.userId)
+              hiddenReplies.has(member.userId)
               ? { ...data, replyTo: null, replyToId: null }
               : {
                   ...data,

@@ -56,15 +56,22 @@ function configuredUrl(value: string | undefined) {
 async function readBody(request: Request, limit: number) {
   if (!request.body) return new Uint8Array(0);
   const reader = request.body.getReader();
-  const body = new Uint8Array(limit);
+  const declared = Number(request.headers.get('content-length'));
+  let body = new Uint8Array(Number.isSafeInteger(declared) && declared > 0 && declared <= limit ? declared : 0);
   let size = 0;
   try {
     for (;;) {
       const { done, value } = await reader.read();
-      if (done) return body.slice(0, size);
-      if (size + value.length > limit) {
+      if (done) return body.subarray(0, size);
+      const required = size + value.length;
+      if (required > limit) {
         await reader.cancel();
         return null;
+      }
+      if (required > body.length) {
+        const next = new Uint8Array(Math.min(limit, Math.max(required, body.length * 2)));
+        next.set(body.subarray(0, size));
+        body = next;
       }
       body.set(value, size);
       size += value.length;

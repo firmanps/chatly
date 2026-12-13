@@ -19,7 +19,7 @@ import { ProtectedPage, useActiveProfile } from '@/components/auth-gate';
 import { Avatar } from '@/components/avatar';
 import { BackLink } from '@/components/back-link';
 import { useChatSocket } from '@/components/chat-socket';
-import { ConversationShell } from '@/components/conversation-shell';
+import { useVerifiedThread } from '@/components/conversation-shell';
 import { GroupInfo } from '@/components/group-dialogs';
 import { DirectContactInfo } from '@/components/contact-profile';
 import { MessageThread } from '@/components/message-thread';
@@ -51,7 +51,7 @@ function Conversation({ id }: { id: string }) {
     const unavailable =
       detail.error instanceof AuthError && [400, 403, 404].includes(detail.error.status);
     return (
-      <ConversationShell selectedId={id} hideSelected>
+      <>
         <header className="conversation-header"><BackLink /></header>
         <ScreenScroll>
           <div className="grid gap-3 p-4">
@@ -63,15 +63,13 @@ function Conversation({ id }: { id: string }) {
             )}
           </div>
         </ScreenScroll>
-      </ConversationShell>
+      </>
     );
   }
 
   if (!detail.isSuccess || !detail.isFetchedAfterMount) {
     return (
-      <ConversationShell selectedId={id} hideSelected>
-        <AppPageSkeleton screen="conversation" />
-      </ConversationShell>
+      <AppPageSkeleton screen="conversation" />
     );
   }
 
@@ -95,6 +93,7 @@ function ActiveConversation({ conversation, accountId, version }: {
   const thread = useMessageThread(accountId, id, membershipStart, conversation.readPointers ?? [], peerId,
     isGroup ? { joinedAt: conversation.membershipJoinedAt, version } : undefined);
   const [searchOpen, setSearchOpen] = useState(false);
+  useVerifiedThread(thread.denied ? undefined : id);
   const [jump, setJump] = useState<{ id: string }>();
   const searchButton = useRef<HTMLButtonElement>(null);
 
@@ -119,7 +118,7 @@ function ActiveConversation({ conversation, accountId, version }: {
 
   if (thread.denied) {
     return (
-      <ConversationShell selectedId={id} hideSelected>
+      <>
         <header className="conversation-header"><BackLink /></header>
         <ScreenScroll>
           <div className="grid gap-3 p-4">
@@ -127,7 +126,7 @@ function ActiveConversation({ conversation, accountId, version }: {
             <Button asChild variant="outline"><Link href="/chats">Back to chats</Link></Button>
           </div>
         </ScreenScroll>
-      </ConversationShell>
+      </>
     );
   }
   const { name, photo } = conversationTitle(conversation, accountId);
@@ -138,7 +137,7 @@ function ActiveConversation({ conversation, accountId, version }: {
       presence?.lastSeenAt ? `Last seen ${formatLastSeen.format(new Date(presence.lastSeenAt))}` : '';
 
   return (
-    <ConversationShell selectedId={id}>
+    <>
       <header className="conversation-header">
         <BackLink />
         {isGroup ? <GroupInfo conversation={conversation} /> : peer ? (
@@ -171,7 +170,7 @@ function ActiveConversation({ conversation, accountId, version }: {
             hiddenIds={thread.hiddenIds} onSelect={selectSearchResult} onClose={closeSearch} />
         )}
       </div>
-    </ConversationShell>
+    </>
   );
 }
 
