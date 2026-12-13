@@ -14,7 +14,7 @@ Dokumen ini adalah titik masuk untuk integrasi Chatly. Ada dua lapisan API:
   perlindungan request, dan batasan proxy.
 - [Kontrak NestJS](./api-spec-nestjs.md): operasi REST backend, Socket.IO,
   autentikasi, format respons, dan error.
-- [Panduan penggunaan dan pengembangan](../readme.txt): setup lokal serta
+- [Panduan penggunaan dan pengembangan](../README.md): setup lokal serta
   checklist deployment production.
 
 ## Origin dan routing

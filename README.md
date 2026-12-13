@@ -1,13 +1,29 @@
 # Chatly
 
-Chatly adalah aplikasi web percakapan pribadi dan grup. Fitur mencakup akun
-dengan verifikasi email, pencarian pengguna, pesan teks dan gambar, balasan,
-status baca, typing, presence, serta pengelolaan anggota grup.
+> Aplikasi web percakapan pribadi dan grup dengan pesan real-time, media, dan
+> pengelolaan anggota.
 
-Dokumen ini membantu pengguna menyiapkan Chatly untuk dicoba dan dikembangkan.
-Setup pertama di bawah adalah untuk **development lokal**, bukan deployment
-production. Lihat bagian [Checklist production](#checklist-production)
-sebelum menyiapkan layanan untuk pengguna.
+[Mulai lokal](#menjalankan-secara-lokal) |
+[Dokumentasi API](docs/api-spec.md) |
+[Checklist production](#checklist-production)
+
+Chatly mencakup verifikasi email, pencarian pengguna, pesan teks dan gambar,
+balasan, status baca, typing, presence, serta pengelolaan anggota grup.
+Panduan setup di bawah ditujukan untuk **development lokal**, bukan deployment
+production. Tinjau [Checklist production](#checklist-production) sebelum
+menyiapkan layanan untuk pengguna.
+
+## Daftar isi
+
+- [Fitur utama](#fitur-utama)
+- [Arsitektur singkat](#arsitektur-singkat)
+- [Persyaratan](#persyaratan)
+- [Menjalankan secara lokal](#menjalankan-secara-lokal)
+- [Pengujian dan build](#pengujian-dan-build)
+- [Troubleshooting](#troubleshooting)
+- [Checklist production](#checklist-production)
+- [Peta repository](#peta-repository)
+- [Dokumentasi](#dokumentasi)
 
 ## Fitur utama
 
