@@ -155,6 +155,19 @@ async function runBrowser(label, executablePath) {
     await page.goto(`${origin}/profile`);
     await page.getByRole('heading', { name: 'Profile' }).waitFor();
     await auditPage(page, `${label} profile 360px`);
+    await page.setViewportSize({ width: 1920, height: 900 });
+    for (const path of ['/chats', '/search', '/profile', '/chats']) {
+      await page.locator(`.bottom-nav:visible a[href="${path}"]`).click();
+      await page.waitForURL(origin + path);
+      const screen = page.locator('.workspace-screen:visible');
+      const header = screen.locator('header:visible').first();
+      await header.waitFor();
+      const shell = await screen.boundingBox();
+      const rail = await screen.locator('.bottom-nav:visible').boundingBox();
+      const content = await header.boundingBox();
+      assert.ok(shell && shell.x === 0 && shell.width === 1920, path + ' fills desktop');
+      assert.ok(rail && content && Math.abs(content.x - rail.x - rail.width) <= 1, path + ' clears navigation rail');
+    }
     for (const path of ['/chats','/profile','/search','/login','/register','/forgot-password','/verify','/reset-password']) {
       if (path === '/login') await context.clearCookies();
       if (path === '/verify' || path === '/reset-password') await page.evaluate(type => sessionStorage.setItem('chatly:auth-flow',

@@ -17,6 +17,7 @@ async function SessionLayout({ children }: { children: ReactNode }) {
 
 export default function Layout({ children }: { children: ReactNode }) {
   return (
+    <div className="screen workspace-screen">
     <Suspense
       fallback={
         <Suspense fallback={<AppPageSkeleton screen="chats" />}>
@@ -26,5 +27,6 @@ export default function Layout({ children }: { children: ReactNode }) {
     >
       <SessionLayout>{children}</SessionLayout>
     </Suspense>
+    </div>
   );
 }

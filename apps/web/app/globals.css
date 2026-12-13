@@ -102,18 +102,19 @@ svg { display: block; flex-shrink: 0; }
 :focus-visible { outline: 2px solid var(--green); outline-offset: 3px; }
 
 .screen {
+  position: relative; display: flex; flex-direction: column; width: 100%; overflow: hidden;
   height: 100dvh; margin: auto; background: var(--surface);
   padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
 }
-.screen:has(.auth) { max-width: 32rem; }
+.auth-screen { max-width: 32rem; }
 @media (min-width: 64rem) {
-  .screen:not(:has(.auth)) { padding-inline-start: calc(5rem + env(safe-area-inset-left)); }
+  .workspace-screen { --nav-width: 5rem; padding-inline-start: calc(var(--nav-width) + env(safe-area-inset-left)); }
   .screen .profile-content, .screen:has(.search-header) main {
     width: 100%; min-width: 0;
   }
   .screen .bottom-nav {
     position: absolute; inset: env(safe-area-inset-top) auto 0 env(safe-area-inset-left);
-    width: 5rem; display: flex; flex-direction: column; gap: .5rem;
+    width: var(--nav-width); display: flex; flex-direction: column; gap: .5rem;
     padding-top: 1rem; border-top: 0; border-inline-end: 1px solid var(--border);
     background: var(--surface);
   }
