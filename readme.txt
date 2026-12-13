@@ -1,124 +1,283 @@
-CHATLY — Panduan pengembangan lokal
-===================================
+# Chatly
 
-Chatly adalah aplikasi chat web untuk percakapan pribadi dan grup. Pengguna
-dapat mencari username, mengirim teks dan gambar, membalas pesan, mengelola
-anggota grup, dan melihat status baca, typing, serta presence. Pesan disimpan
-di PostgreSQL sehingga riwayat dapat disinkronkan setelah koneksi terputus.
+Chatly adalah aplikasi web percakapan pribadi dan grup. Fitur mencakup akun
+dengan verifikasi email, pencarian pengguna, pesan teks dan gambar, balasan,
+status baca, typing, presence, serta pengelolaan anggota grup.
 
-1. Cara kerja
--------------
-Browser membuka http://localhost:8080 (gateway development).
-  / dan /api/*  -> Next.js :3000 -> BFF meneruskan REST ke NestJS :4002
-  /socket.io/   -> NestJS :4002, namespace Socket.IO /chat
-NestJS menggunakan Prisma/PostgreSQL untuk data, Redis untuk state sementara
-dan BullMQ, Resend untuk email, serta Cloudinary untuk media. BFF menjaga
-cookie sesi dan membatasi endpoint yang dapat diakses browser.
+Dokumen ini membantu pengguna menyiapkan Chatly untuk dicoba dan dikembangkan.
+Setup pertama di bawah adalah untuk **development lokal**, bukan deployment
+production. Lihat bagian [Checklist production](#checklist-production)
+sebelum menyiapkan layanan untuk pengguna.
 
-2. Persiapan (PowerShell, mulai dari root repository)
------------------------------------------------------
-Gunakan Node.js 24 LTS, pnpm 10.26.2 sesuai packageManager di package.json,
-PostgreSQL dan Redis yang aktif. Siapkan database lokal khusus Chatly serta
-user yang dapat menjalankan migrasi. Jangan arahkan setup ini ke database
-produksi. Instal dependency seluruh workspace sekali dari root:
+## Fitur utama
 
-  pnpm install --frozen-lockfile
-  if (!(Test-Path apps/api/.env)) { Copy-Item apps/api/.env.example apps/api/.env }
-  if (!(Test-Path apps/web/.env)) { Copy-Item apps/web/.env.example apps/web/.env }
+- Registrasi, OTP email, login berbasis sesi, reset password, dan OAuth Google
+  opsional.
+- Percakapan langsung dan grup dengan role admin.
+- Pesan teks, balasan, edit/hapus, pencarian history, serta gambar privat.
+- Sinkronisasi REST dan Socket.IO, termasuk read receipt, typing, dan presence.
+- PostgreSQL untuk data persisten dan Redis untuk state/antrean pekerjaan.
 
-Isi apps/web/.env:
-  APP_ORIGIN=http://localhost:8080
-  BACKEND_API_URL=http://127.0.0.1:4002
+## Arsitektur singkat
 
-Di apps/api/.env isi semua setting yang diperlukan oleh fitur. Contoh lokal:
-  NODE_ENV=development
-  PORT=4002
-  FRONTEND_URL=http://localhost:8080
-  DATABASE_URL=postgresql://USER:PASSWORD@127.0.0.1:5432/chatly
-  DB_POOL_MAX=10
-  DB_POOL_IDLE_TIMEOUT=30000
-  DB_POOL_CONNECTION_TIMEOUT=5000
-  REDIS_URL=redis://127.0.0.1:6379/0
-  JWT_ACCESS_EXPIRES_IN=15m
-  JWT_REFRESH_EXPIRES_IN=7d
-  OTP_EXPIRES_IN=300
-  OTP_MAX_ATTEMPTS=5
-  OTP_RESEND_COOLDOWN=60
-  OTP_MAX_RESENDS=3
-  REGISTRATION_EXPIRES_IN=900
-  CHAT_PRESENCE_TTL_SECONDS=60
-  CHAT_HEARTBEAT_SECONDS=20
-  CHAT_TYPING_TTL_SECONDS=8
-  CHAT_REDIS_ADAPTER_ENABLED=false
-  CHAT_REDIS_CHANNEL_PREFIX=chatly:dev
-  CLOUDINARY_FOLDER_MODE=dynamic
+| Komponen | Tanggung jawab |
+|---|---|
+| `apps/web` | Next.js, antarmuka web, dan BFF same-origin di `/api/*`. |
+| `apps/api` | NestJS REST API, Socket.IO `/chat`, Prisma, dan health check. |
+| PostgreSQL | Data akun, percakapan, pesan, dan migrasi Prisma. |
+| Redis | State sementara, rate limit, dan pekerjaan antrean. |
+| Resend | Pengiriman email verifikasi dan pemulihan password. |
+| Cloudinary | Penyimpanan avatar dan lampiran gambar. |
 
-Ganti USER dan PASSWORD sesuai PostgreSQL lokal. Isi OTP_SECRET,
-JWT_ACCESS_SECRET, dan JWT_REFRESH_SECRET dengan tiga nilai acak berbeda.
-Untuk menghasilkan satu nilai, jalankan perintah berikut sekali per secret:
-  node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
+Saat development, browser menggunakan satu origin `http://localhost:8080`:
 
-Isi RESEND_API_KEY dan MAIL_FROM dengan pengirim yang dapat mengirim OTP.
-Untuk avatar/lampiran, isi kredensial dan folder Cloudinary dari akun dev.
-Sesuaikan CLOUDINARY_FOLDER_MODE dengan mode akun (dynamic atau fixed).
-Gunakan UPLOAD_AVATAR_MAX_SIZE=2097152 dan UPLOAD_CHAT_IMAGE_MAX_SIZE=5242880.
-Untuk Google OAuth, isi GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, dan
-GOOGLE_CALLBACK_URL bersama-sama. Daftarkan redirect URI berikut pada
-OAuth client: http://localhost:8080/api/auth/google/callback .
-Ketiganya dapat dikosongkan jika Google OAuth tidak digunakan.
-Jangan commit .env atau menggunakan prefix NEXT_PUBLIC_ untuk secret.
+```text
+Browser ── HTTP / dan /api/* ──> Next.js :3000 ── BFF ──> NestJS :4002
+Browser ── Socket.IO /socket.io/* ────────────────────> NestJS :4002
+```
 
-3. Siapkan Prisma dan jalankan aplikasi
----------------------------------------
-  pnpm --filter api exec prisma generate --config prisma7.config.ts
-  pnpm --filter api exec prisma migrate deploy --config prisma7.config.ts
-  pnpm dev
+Jangan arahkan browser langsung ke `BACKEND_API_URL`. BFF mengelola cookie
+sesi dan membatasi route yang boleh diakses browser.
 
-Jika Prisma CLI melaporkan "Cannot find module 'dotenv/config'", konfigurasi
-Prisma mengimpor dotenv yang tersedia secara transitif pada lockfile ini.
-Di PowerShell dari root, tambahkan lokasi paket untuk sesi terminal ini lalu
-ulangi perintah Prisma:
+## Persyaratan
+
+- Windows dengan PowerShell, macOS, atau Linux.
+- Node.js 24 LTS direkomendasikan.
+- pnpm 10.26.2 (sesuai `packageManager` pada root `package.json`).
+- PostgreSQL dan Redis aktif.
+- Akun Resend untuk mengirim email OTP dan akun Cloudinary untuk avatar serta
+  gambar chat.
+- Google OAuth hanya diperlukan bila fitur login/tautkan Google ingin diuji.
+
+Gunakan database lokal khusus Chatly saat development. Perintah migrasi di
+panduan ini mengubah database yang dituju oleh `DATABASE_URL`; jangan gunakan
+database production untuk mencoba setup lokal.
+
+## Menjalankan secara lokal
+
+Jalankan semua perintah dari root repository.
+
+### 1. Instal dependency dan siapkan environment
+
+```powershell
+pnpm install --frozen-lockfile
+
+if (!(Test-Path apps/api/.env)) {
+  Copy-Item apps/api/.env.example apps/api/.env
+}
+if (!(Test-Path apps/web/.env)) {
+  Copy-Item apps/web/.env.example apps/web/.env
+}
+```
+
+Atur `apps/web/.env`:
+
+```dotenv
+APP_ORIGIN=http://localhost:8080
+BACKEND_API_URL=http://127.0.0.1:4002
+```
+
+Isi `apps/api/.env` sesuai layanan lokal. Contoh nilai utama:
+
+```dotenv
+NODE_ENV=development
+PORT=4002
+FRONTEND_URL=http://localhost:8080
+
+DATABASE_URL=postgresql://USER:PASSWORD@127.0.0.1:5432/chatly
+DB_POOL_MAX=10
+DB_POOL_IDLE_TIMEOUT=30000
+DB_POOL_CONNECTION_TIMEOUT=5000
+REDIS_URL=redis://127.0.0.1:6379/0
+
+OTP_SECRET=GANTI_DENGAN_SECRET_ACAK
+JWT_ACCESS_SECRET=GANTI_DENGAN_SECRET_ACAK_LAIN
+JWT_REFRESH_SECRET=GANTI_DENGAN_SECRET_ACAK_LAIN
+JWT_ACCESS_EXPIRES_IN=15m
+JWT_REFRESH_EXPIRES_IN=7d
+OTP_EXPIRES_IN=300
+OTP_MAX_ATTEMPTS=5
+OTP_RESEND_COOLDOWN=60
+OTP_MAX_RESENDS=3
+REGISTRATION_EXPIRES_IN=900
+
+RESEND_API_KEY=
+MAIL_FROM=
+CLOUDINARY_CLOUD_NAME=
+CLOUDINARY_API_KEY=
+CLOUDINARY_API_SECRET=
+CLOUDINARY_FOLDER_MODE=dynamic
+UPLOAD_AVATAR_MAX_SIZE=2097152
+UPLOAD_CHAT_IMAGE_MAX_SIZE=5242880
+```
+
+Konfigurasi chat tambahan seperti `CHAT_PRESENCE_TTL_SECONDS`,
+`CHAT_HEARTBEAT_SECONDS`, `CHAT_TYPING_TTL_SECONDS`,
+`CHAT_REDIS_ADAPTER_ENABLED`, dan `CHAT_REDIS_CHANNEL_PREFIX` tersedia di
+`apps/api/.env.example`. Untuk satu instance lokal, adapter Redis Socket.IO
+boleh dinonaktifkan. Lihat [Checklist production](#checklist-production)
+sebelum menjalankan beberapa replika.
+
+Ganti `USER` dan `PASSWORD` dengan kredensial PostgreSQL lokal. Buat tiga
+secret acak yang berbeda untuk `OTP_SECRET`, `JWT_ACCESS_SECRET`, dan
+`JWT_REFRESH_SECRET`; jalankan perintah ini tiga kali:
+
+```powershell
+node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
+```
+
+Jangan gunakan contoh placeholder sebagai secret. Jangan commit `.env` atau
+menyimpan secret di variabel `NEXT_PUBLIC_*`.
+
+Isi `RESEND_API_KEY` dan `MAIL_FROM` dengan sender yang telah diverifikasi di
+Resend. Isi kredensial Cloudinary untuk fitur avatar/lampiran. Untuk Google
+OAuth, isi `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, dan
+`GOOGLE_CALLBACK_URL` secara bersamaan. Daftarkan callback lokal:
+
+```text
+http://localhost:8080/api/auth/google/callback
+```
+
+### 2. Siapkan database dan jalankan aplikasi
+
+Pastikan PostgreSQL dan Redis dapat diakses, lalu jalankan:
+
+```powershell
+pnpm --filter api exec prisma generate --config prisma7.config.ts
+pnpm --filter api exec prisma migrate deploy --config prisma7.config.ts
+pnpm dev
+```
+
+`pnpm dev` menjalankan aplikasi web, API, dan development gateway. Buka
+<http://localhost:8080>, daftar, verifikasi OTP dari email, lalu login.
+Gunakan origin tersebut secara konsisten agar cookie, REST, dan Socket.IO
+berfungsi bersama.
+
+Untuk menjalankan layanan di terminal terpisah sebagai bantuan debugging:
+
+```powershell
+pnpm --filter api dev
+pnpm --filter web dev
+pnpm dev:gateway
+```
+
+Gateway lokal meneruskan HTTP ke Next.js dan `/socket.io/*` ke NestJS; gateway
+ini untuk development, bukan konfigurasi reverse proxy production. Hentikan
+tiap proses foreground dengan `Ctrl+C`.
+
+### 3. Cek aplikasi
+
+| URL | Fungsi |
+|---|---|
+| <http://localhost:8080> | Aplikasi web melalui gateway lokal. |
+| <http://localhost:4002/health/live> | Memastikan proses API merespons. |
+| <http://localhost:4002/health/ready> | Memastikan PostgreSQL dan Redis siap. |
+| <http://localhost:4002/docs> | Swagger NestJS saat development. |
+| <http://localhost:4002/docs-json> | OpenAPI JSON saat development. |
+
+Swagger dinonaktifkan saat `NODE_ENV=production`.
+
+## Pengujian dan build
+
+Perintah umum dari root:
+
+```powershell
+pnpm --filter web lint
+pnpm --filter web typecheck
+pnpm --filter api exec jest --runInBand
+pnpm --filter web test:phase3:contract
+pnpm build
+```
+
+Smoke browser Phase 7 dapat dijalankan dengan frontend lokal aktif:
+
+```powershell
+pnpm --filter web test:phase7:browser
+```
+
+Suite browser integrasi lain mungkin memerlukan gateway, API, Chromium, dan
+akun terverifikasi khusus pengujian. Gunakan PostgreSQL dan Redis terisolasi
+untuk test end-to-end yang menulis data.
+
+## Troubleshooting
+
+- **Gateway menampilkan 502:** pastikan proses Next.js dan NestJS aktif, port
+  3000/4002 tersedia, dan `BACKEND_API_URL` menunjuk ke API yang benar.
+- **Request mutasi mendapat 403:** pastikan browser memakai `APP_ORIGIN`, nilai
+  `FRONTEND_URL` sama, dan request BFF mengirim `X-CSRF-Protection: 1`.
+- **OTP tidak diterima:** periksa Redis, kredensial Resend, alamat `MAIL_FROM`,
+  dan konfigurasi sender.
+- **Health readiness gagal:** pastikan `DATABASE_URL` dan `REDIS_URL`
+  mengarah ke layanan yang aktif.
+- **Google OAuth gagal:** pastikan ketiga variabel OAuth terisi dan callback
+  pada provider sama persis dengan URL di atas.
+- **Prisma CLI tidak menemukan `dotenv/config`:** dari root PowerShell,
+  atur `NODE_PATH` untuk sesi terminal ini lalu ulangi perintah Prisma:
+
+  ```powershell
   $env:NODE_PATH=(Resolve-Path node_modules/.pnpm/dotenv@17.4.2/node_modules).Path
+  ```
 
-Buka http://localhost:8080 lalu daftar, verifikasi OTP dari email, dan login.
-Gunakan origin ini secara konsisten untuk REST, cookie, dan Socket.IO.
-Untuk debug, jalankan proses terpisah di tiga terminal sebagai pengganti
-pnpm dev: pnpm --filter api dev, pnpm --filter web dev, pnpm dev:gateway.
-Ctrl+C menghentikan proses foreground.
+## Checklist production
 
-4. Verifikasi dan troubleshooting
-----------------------------------
-  http://localhost:4002/health/live   -- proses API merespons
-  http://localhost:4002/health/ready  -- PostgreSQL dan Redis siap
-  http://localhost:4002/docs          -- Swagger UI lokal
-  http://localhost:4002/docs-json     -- spesifikasi OpenAPI runtime
+Repository menyediakan perintah build dan start untuk aplikasi, tetapi tidak
+menyertakan konfigurasi infrastruktur production siap pakai. Rancang dan
+verifikasi deployment pada lingkungan Anda sebelum membuka layanan ke publik.
 
-Jika gateway memberi 502, periksa proses Next.js dan API serta ketiga port.
-Jika mutasi ditolak 403, cocokkan APP_ORIGIN, FRONTEND_URL, alamat browser
-dan header CSRF. Jika OTP tidak tiba, periksa Redis/worker, Resend dan sender.
+- **Routing dan TLS:** jalankan Next.js dan NestJS di belakang reverse proxy
+  HTTPS yang mendukung WebSocket upgrade. Sajikan web dan `/api/*` melalui
+  Next.js/BFF; arahkan `/socket.io/*` ke NestJS. Development gateway bukan
+  pengganti reverse proxy production.
+- **Origin dan cookie:** set `APP_ORIGIN` dan `FRONTEND_URL` ke origin HTTPS
+  publik yang sama. Jalankan API dengan `NODE_ENV=production` agar cookie sesi
+  memakai `Secure`. Konfigurasikan `TRUST_PROXY` hanya sesuai jaringan proxy
+  tepercaya Anda.
+- **Secret dan akses:** gunakan secret acak unik per environment, simpan di
+  secret manager, dan rotasi sesuai kebijakan operasional. Jangan gunakan nilai
+  contoh lokal, jangan expose secret di browser, dan batasi akses jaringan ke
+  PostgreSQL, Redis, serta Cloudinary.
+- **Data dan migrasi:** gunakan PostgreSQL production dengan backup dan prosedur
+  restore yang sudah diuji. Jalankan `prisma migrate deploy` sebagai langkah
+  release yang terkontrol sebelum versi API yang membutuhkan migrasi
+  diaktifkan. Jangan menjalankan migrasi development terhadap data production.
+- **Redis dan skalabilitas:** gunakan Redis production yang dipantau dan
+  dilindungi. Jika menjalankan beberapa replika API, aktifkan
+  `CHAT_REDIS_ADAPTER_ENABLED=true`, tetapkan `CHAT_REDIS_CHANNEL_PREFIX` yang
+  unik per environment, dan verifikasi Socket.IO event antar-replika.
+- **Layanan eksternal:** siapkan sender Resend yang terverifikasi dan kredensial
+  Cloudinary production. Periksa konfigurasi folder dan limit upload agar
+  sesuai dengan kebutuhan deployment.
+- **Operasional:** pantau log tanpa membocorkan credential, siapkan alert untuk
+  error dependency, dan gunakan `/health/live` serta `/health/ready` untuk
+  pemeriksaan yang sesuai. Swagger tidak tersedia pada production.
+- **Validasi release:** jalankan lint, typecheck, test yang relevan, dan
+  `pnpm build` dalam pipeline sebelum deploy. Uji login, refresh/logout,
+  pengiriman email, upload gambar privat, WebSocket reconnect, migrasi, dan
+  pemulihan backup pada environment staging.
 
-  pnpm --filter web lint
-  pnpm --filter web typecheck
-  pnpm --filter api exec jest --runInBand
-  pnpm --filter web test:phase3:contract
-  pnpm build
+Perintah build dan start tersedia melalui `pnpm build` dan `pnpm start`.
+Runtime production tetap membutuhkan pengaturan environment, proses layanan,
+TLS, reverse proxy, dan infrastruktur pendukung di atas.
 
-Dengan frontend lokal aktif, pnpm --filter web test:phase7:browser menjalankan
-smoke browser memakai fixture. Suite browser integrasi Phase 3–5 membutuhkan
-gateway, API, browser Chromium, dan akun terverifikasi khusus pengujian.
-Gunakan database dan Redis terisolasi untuk suite E2E yang menulis data.
+## Peta repository
 
-5. Peta repository
-------------------
-  apps/web/app/          Halaman App Router, layout dan route BFF di app/api/
-  apps/web/components/   Komponen chat, form, navigasi dan komponen UI
-  apps/web/lib/          Klien API, sesi, cache dan sinkronisasi pesan
-  apps/web/scripts/      Gateway development HTTP/WebSocket
-  apps/web/test/         Contract test, smoke browser dan pengukuran frontend
-  apps/api/src/modules/  Auth, users, conversations, messages, chat dan media terkait
-  apps/api/src/infrastructure/  Prisma, Redis, storage dan health probe
-  apps/api/prisma/       Schema database dan riwayat migrasi
-  apps/api/test/         Pengujian integrasi dan startup
-  docs/api-spec.md       Kontrak REST, autentikasi, media, event dan contoh
-  pnpm-workspace.yaml    Anggota workspace pnpm
-  turbo.json             Orkestrasi dev, build dan tugas workspace
+```text
+apps/web/app/             Halaman Next.js dan route BFF di app/api/
+apps/web/components/      Komponen UI
+apps/web/lib/              Klien API, sesi, dan logika server
+apps/web/scripts/          Development gateway
+apps/web/test/             Contract dan smoke test
+apps/api/src/modules/      Auth, pengguna, percakapan, pesan, notifikasi
+apps/api/src/infrastructure/ Prisma, Redis, storage, dan health check
+apps/api/prisma/            Schema dan migrasi database
+apps/api/test/              Test API/startup
+docs/api-spec.md            Indeks kontrak API
+docs/api-spec-bff.md        Kontrak endpoint BFF browser
+docs/api-spec-nestjs.md     Kontrak NestJS REST dan Socket.IO
+```
+
+## Dokumentasi
+
+- [Indeks API](docs/api-spec.md)
+- [Spesifikasi BFF](docs/api-spec-bff.md)
+- [Spesifikasi NestJS](docs/api-spec-nestjs.md)
